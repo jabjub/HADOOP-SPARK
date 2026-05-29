@@ -23,37 +23,21 @@ This setup assumes:
 
 ## Prepare HDFS
 
-Upload the dataset to HDFS before running Spark.
-
-Example:
-
-```bash
-hdfs dfs -mkdir -p /user/$USER/amazon_reviews
-hdfs dfs -put Dataset/amazon_reviews_us_Automotive_v1_00.tsv /user/$USER/amazon_reviews/
-```
+Upload the Automotive review TSV to HDFS before running Spark. The job reads the dataset from HDFS, not from the local VM filesystem.
 
 ## Run the job
 
-Use the helper script from the `Spark/` directory:
+Use the helper script from the `Spark/` directory. Pass the HDFS path of the uploaded TSV and the HDFS output directory for the CSV results.
 
-```bash
-chmod +x Spark/run_on_vm.sh
-Spark/run_on_vm.sh /user/$USER/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv /user/$USER/amazon_reviews/top_words_out
-```
+The script runs the job with YARN client mode, which matches the submit-node workflow used in a small VM cluster.
 
 ## Output
 
 Spark writes CSV output as a directory in HDFS. The actual result file will be inside the output directory as a part file.
 
-Check the output with:
-
-```bash
-hdfs dfs -ls /user/$USER/amazon_reviews/top_words_out
-hdfs dfs -cat /user/$USER/amazon_reviews/top_words_out/part-*
-```
+Check the output in the HDFS output directory. Spark writes the CSV result as a directory containing a part file.
 
 ## Notes
 
 - The script uses `--master yarn` and `--deploy-mode client`.
 - If your Spark installation requires a different submit command, edit `Spark/run_on_vm.sh`.
-- If you want a smoke test, copy a small sample TSV into HDFS and run the same script against that path.

@@ -5,9 +5,6 @@ if [[ $# -ne 2 ]]; then
   cat <<'EOF'
 Usage:
   run_on_vm.sh <hdfs_input_path> <hdfs_output_path>
-
-Example:
-  ./run_on_vm.sh /user/$USER/amazon_reviews/automotive.tsv /user/$USER/amazon_reviews/top_words_out
 EOF
   exit 1
 fi
