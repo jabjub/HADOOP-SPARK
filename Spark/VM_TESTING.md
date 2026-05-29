@@ -17,10 +17,11 @@ The Spark job reads the Amazon Automotive review TSV, uses `star_rating` and `re
 ## Test flow on the VMs
 
 1. Start HDFS and YARN if they are not already running.
-2. Create an HDFS directory for the dataset.
-3. Upload `Dataset/amazon_reviews_us_Automotive_v1_00.tsv` from this repository into HDFS.
-4. Run the Spark job from the submit VM with `Spark/run_on_vm.sh`.
-5. Verify the CSV output directory in HDFS.
+2. Make sure the repository has the real Automotive TSV content, not the Git LFS pointer, by running `git lfs pull` in `~/Interstellar_Project`.
+3. Create an HDFS directory for the dataset.
+4. Upload `Dataset/amazon_reviews_us_Automotive_v1_00.tsv` from this repository into HDFS.
+5. Run the Spark job from the submit VM with `Spark/run_on_vm.sh`.
+6. Verify the CSV output directory in HDFS.
 
 ## Paths used by this project
 
@@ -35,5 +36,6 @@ Spark writes the results as a CSV directory in HDFS. The output contains a part 
 ## Notes
 
 - The job uses `--master yarn` and `--deploy-mode client`.
+- If `Dataset/amazon_reviews_us_Automotive_v1_00.tsv` is only 135 bytes, it is still the Git LFS pointer and must be refreshed with `git lfs pull` before uploading to HDFS.
 - Only the submit VM needs the repository files.
 - The dataset must be available in HDFS before you start the Spark job.
