@@ -18,6 +18,10 @@ from pyspark.sql.types import StringType
 from pyspark.ml.feature import StopWordsRemover
 
 
+REQUIRED_COLUMNS = ("star_rating", "review_body")
+ALLOWED_RATINGS = (1, 2, 3, 4, 5)
+
+
 def build_spark_session(app_name: str) -> SparkSession:
     """Create a SparkSession configured to run on YARN."""
     return (
@@ -32,29 +36,41 @@ def build_spark_session(app_name: str) -> SparkSession:
 
 def load_reviews(spark: SparkSession, input_path: str) -> DataFrame:
     """Load the Amazon reviews dataset from TSV or Parquet."""
-    lower_path = input_path.lower()
+    reader = spark.read.option("header", True).option("inferSchema", True)
 
-    if lower_path.endswith(".parquet"):
-        df = spark.read.parquet(input_path)
+    if input_path.lower().endswith(".parquet"):
+        df = reader.parquet(input_path)
     else:
         # Assume TSV for text-based input. Header and schema inference help when
         # reading common Amazon review exports.
-        df = (
-            spark.read.option("header", True)
-            .option("sep", "\t")
-            .option("inferSchema", True)
-            .csv(input_path)
-        )
+        df = reader.option("sep", "\t").csv(input_path)
 
     return df
 
 
+def normalize_reviews(df: DataFrame) -> DataFrame:
+    """Validate and normalize the Amazon review columns used by the job."""
+    missing_columns = [column for column in REQUIRED_COLUMNS if column not in df.columns]
+    if missing_columns:
+        raise ValueError(
+            "Missing required columns in the review dataset: "
+            + ", ".join(missing_columns)
+        )
+
+    return (
+        df.select(
+            F.col("star_rating").cast("int").alias("star_rating"),
+            F.trim(F.col("review_body").cast(StringType())).alias("review_body"),
+        )
+        .dropna(subset=["star_rating", "review_body"])
+        .filter(F.col("star_rating").isin(ALLOWED_RATINGS))
+        .filter(F.col("review_body") != "")
+    )
+
+
 def prepare_review_words(df: DataFrame) -> DataFrame:
     """Clean review text, tokenize it, and remove stop words."""
-    # Keep only the required columns and drop incomplete rows early.
-    base_df = df.select("star_rating", "review_body").dropna(
-        subset=["star_rating", "review_body"]
-    )
+    base_df = normalize_reviews(df)
 
     # Normalize text by lowercasing and removing punctuation/numbers.
     cleaned_df = base_df.withColumn(
@@ -69,10 +85,7 @@ def prepare_review_words(df: DataFrame) -> DataFrame:
     )
 
     # Split the cleaned text into tokens and remove empty entries.
-    tokenized_df = cleaned_df.withColumn(
-        "tokens",
-        F.expr("filter(split(clean_review_body, '\\s+'), x -> x <> '')"),
-    )
+    tokenized_df = cleaned_df.withColumn("tokens", F.split(F.col("clean_review_body"), r"\s+"))
 
     # Remove common English stop words so the remaining words are more meaningful.
     remover = StopWordsRemover(inputCol="tokens", outputCol="filtered_tokens")
