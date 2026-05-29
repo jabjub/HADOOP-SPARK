@@ -1,43 +1,39 @@
 # Spark VM Testing
 
-This project is ready to run on a Hadoop YARN cluster with 1 namenode and 2 datanodes.
+This project is designed to run on your Hadoop YARN cluster with 1 namenode and 2 datanodes.
 
-## What this job does
+## Job scope
 
-- Reads Amazon US Customer Reviews data from TSV or Parquet.
-- Uses `star_rating` and `review_body`.
-- Cleans and tokenizes the review text.
-- Removes English stop words.
-- Counts word frequency per star rating.
-- Keeps the top 10 words for each rating.
-- Writes the result back to HDFS as CSV.
+The Spark job reads the Amazon Automotive review TSV, uses `star_rating` and `review_body`, removes stop words, counts word frequency per rating, keeps the top 10 words per star rating, and writes the result back to HDFS as CSV.
 
-## Cluster layout
-
-This setup assumes:
+## Cluster requirements
 
 - 1 namenode
 - 2 datanodes
-- YARN available on the cluster
-- HDFS available for input and output paths
+- HDFS running
+- YARN running
+- Spark available on the submit VM
 
-## Prepare HDFS
+## Test flow on the VMs
 
-Upload the Automotive review TSV to HDFS before running Spark. The job reads the dataset from HDFS, not from the local VM filesystem.
+1. Start HDFS and YARN if they are not already running.
+2. Create an HDFS directory for the dataset.
+3. Upload `Dataset/amazon_reviews_us_Automotive_v1_00.tsv` from this repository into HDFS.
+4. Run the Spark job from the submit VM with `Spark/run_on_vm.sh`.
+5. Verify the CSV output directory in HDFS.
 
-## Run the job
+## Paths used by this project
 
-Use the helper script from the `Spark/` directory. Pass the HDFS path of the uploaded TSV and the HDFS output directory for the CSV results.
+- Local dataset file: `Dataset/amazon_reviews_us_Automotive_v1_00.tsv`
+- Local submit script: `Spark/run_on_vm.sh`
+- Spark job file: `Spark/amazon_reviews_top_words.py`
 
-The script runs the job with YARN client mode, which matches the submit-node workflow used in a small VM cluster.
+## Output behavior
 
-## Output
-
-Spark writes CSV output as a directory in HDFS. The actual result file will be inside the output directory as a part file.
-
-Check the output in the HDFS output directory. Spark writes the CSV result as a directory containing a part file.
+Spark writes the results as a CSV directory in HDFS. The output contains a part file with the top words for each rating.
 
 ## Notes
 
-- The script uses `--master yarn` and `--deploy-mode client`.
-- If your Spark installation requires a different submit command, edit `Spark/run_on_vm.sh`.
+- The job uses `--master yarn` and `--deploy-mode client`.
+- Only the submit VM needs the repository files.
+- The dataset must be available in HDFS before you start the Spark job.
