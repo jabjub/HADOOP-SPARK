@@ -29,7 +29,6 @@ def build_spark_session(app_name: str) -> SparkSession:
         .appName(app_name)
         .master("yarn")
         .config("spark.submit.deployMode", "client")
-        .enableHiveSupport()
         .getOrCreate()
     )
 
