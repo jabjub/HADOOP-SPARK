@@ -62,7 +62,10 @@ def normalize_reviews(df: DataFrame) -> DataFrame:
             F.trim(F.col("review_body").cast(StringType())).alias("review_body"),
         )
         .dropna(subset=["star_rating", "review_body"])
-        .filter(F.col("star_rating").isin(ALLOWED_RATINGS))
+        .filter(
+            (F.col("star_rating") >= ALLOWED_RATINGS[0])
+            & (F.col("star_rating") <= ALLOWED_RATINGS[-1])
+        )
         .filter(F.col("review_body") != "")
     )
 
