@@ -7,8 +7,14 @@
    mvn clean package
 
 ## HDFS setup
+From the `HADOOP` folder, upload the Automotive review dataset from the repository `Dataset` folder:
+
+```bash
 hadoop fs -mkdir -p /data/reviews
-hadoop fs -put /path/to/reviews.tsv /data/reviews/reviews.tsv
+hadoop fs -put ../Dataset/amazon_reviews_us_Automotive_v1_00.tsv /data/reviews/reviews.tsv
+```
+
+The parser is already aligned with this TSV layout.
 
 ## Run Job 1 only
 hadoop jar target/distributed-nlp-analyzer-1.0-SNAPSHOT.jar \
@@ -36,5 +42,5 @@ Each line is:
 <sentiment>\t<word>\t<count>
 
 ## Notes
-- The parser assumes a TSV input with star_rating at index 7 and review_body at index 13.
-- Adjust ReviewParser indexes if your dataset columns differ.
+- The parser assumes the Automotive TSV layout from `Dataset/amazon_reviews_us_Automotive_v1_00.tsv`.
+- `star_rating` is read from column index 7 and `review_body` from column index 13.
