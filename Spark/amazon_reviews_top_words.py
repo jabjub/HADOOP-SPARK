@@ -13,6 +13,9 @@ from pyspark.ml.feature import StopWordsRemover
 
 REQUIRED_COLUMNS = ("star_rating", "review_body")
 ALLOWED_RATINGS = (1, 2, 3, 4, 5)
+# Normalize tokens by removing characters not in this class (lowercased first).
+# Allows letters and digits; change here to disallow digits if desired.
+TOKEN_CLEAN_REGEX = r"[^a-z0-9\s]"
 
 
 def build_spark_session(app_name: str, master: str = "yarn") -> SparkSession:
@@ -65,8 +68,13 @@ def normalize_reviews(df: DataFrame) -> DataFrame:
     )
 
 
-def prepare_review_words(df: DataFrame) -> DataFrame:
-    """Clean review text, tokenize it, and remove stop words."""
+def prepare_review_words(df: DataFrame, min_word_length: int = 1) -> DataFrame:
+    """Clean review text, tokenize it, and remove stop words.
+
+    Args:
+        df: input reviews DataFrame.
+        min_word_length: minimum token length to keep.
+    """
     base_df = normalize_reviews(df)
 
     # Normalize text by lowercasing and removing punctuation/numbers.
@@ -75,7 +83,7 @@ def prepare_review_words(df: DataFrame) -> DataFrame:
         F.lower(
             F.regexp_replace(
                 F.col("review_body").cast(StringType()),
-                r"[^a-zA-Z\s]",
+                TOKEN_CLEAN_REGEX,
                 " ",
             )
         ),
@@ -94,7 +102,10 @@ def prepare_review_words(df: DataFrame) -> DataFrame:
         F.explode("filtered_tokens").alias("word"),
     )
 
-    return words_df.filter(F.col("word") != "")
+    return (
+        words_df.filter(F.col("word") != "")
+        .filter(F.length(F.col("word")) >= F.lit(min_word_length))
+    )
 
 
 def top_words_per_rating(words_df: DataFrame, top_n: int = 10) -> DataFrame:
@@ -114,13 +125,43 @@ def top_words_per_rating(words_df: DataFrame, top_n: int = 10) -> DataFrame:
     return ranked_df.filter(F.col("rank") <= top_n)
 
 
-def write_results(df: DataFrame, output_path: str, output_format: str = "csv") -> None:
-    """Write the final aggregated results to HDFS as CSV."""
+def write_results(
+    df: DataFrame,
+    output_path: str,
+    output_format: str = "csv",
+    single_file: bool = False,
+    partition_by_rating: bool = False,
+) -> None:
+    """Write the final aggregated results to HDFS.
+
+    - `single_file=True` will coalesce output to a single part file (slower).
+    - `partition_by_rating=True` will partition output by `star_rating`.
+    """
     df = df.orderBy("star_rating", "rank")
+    writer = df.write.mode("overwrite")
     if output_format == "parquet":
-        df.coalesce(1).write.mode("overwrite").parquet(output_path)
+        if partition_by_rating:
+            writer = writer.partitionBy("star_rating").parquet
+        else:
+            writer = writer.parquet
     else:
-        df.coalesce(1).write.mode("overwrite").option("header", True).csv(output_path)
+        # CSV
+        writer = writer.option("header", True)
+        if partition_by_rating:
+            writer = writer.partitionBy("star_rating").csv
+        else:
+            writer = writer.csv
+
+    if single_file:
+        # Force a single file output (useful for local/small runs only).
+        df = df.coalesce(1)
+        writer(df, output_path) if callable(writer) else writer(output_path)
+    else:
+        # Normal multi-part write
+        if callable(writer):
+            writer(output_path)
+        else:
+            writer(output_path)
 
 
 def parse_args() -> argparse.Namespace:
@@ -165,6 +206,18 @@ def parse_args() -> argparse.Namespace:
         default="csv",
         help="Output format",
     )
+    parser.add_argument(
+        "--single-file",
+        action="store_true",
+        default=False,
+        help="Write results as a single output file (coalesces partitions)",
+    )
+    parser.add_argument(
+        "--partition-by-rating",
+        action="store_true",
+        default=False,
+        help="Partition output by `star_rating`",
+    )
     return parser.parse_args()
 
 
@@ -174,9 +227,15 @@ def main():
 
     try:
         reviews_df = load_reviews(spark, args.input)
-        words_df = prepare_review_words(reviews_df)
+        words_df = prepare_review_words(reviews_df, min_word_length=getattr(args, "min_word_length", 1))
         results_df = top_words_per_rating(words_df, top_n=getattr(args, "top_n", 10))
-        write_results(results_df, args.output, getattr(args, "output_format", "csv"))
+        write_results(
+            results_df,
+            args.output,
+            getattr(args, "output_format", "csv"),
+            single_file=getattr(args, "single_file", False),
+            partition_by_rating=getattr(args, "partition_by_rating", False),
+        )
     except Exception as exc:
         import sys, traceback
         print("ERROR:", exc)
