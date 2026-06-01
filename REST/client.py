@@ -29,8 +29,14 @@ def submit_analytics_job():
         response_data = response.json()
         
         print("\n✅ Server Response:")
-        print(f"Status: {response_data['status']}")
-        print(f"Job ID: {response_data['job_id']}")
+        print(f"Status: {response_data.get('status')}")
+        
+        # Check if there's an error, otherwise print the job ID
+        if "error" in response_data:
+            print(f"Error Details: {response_data.get('error')}")
+        else:
+            print(f"Job ID: {response_data.get('job_id')}")
+            print(f"Command Triggered: {response_data.get('command_run')}")
         
     except requests.exceptions.ConnectionError:
         print("\n❌ Error: Could not connect to the API. Is your Docker container running?")
@@ -45,15 +51,18 @@ def check_results():
         response_data = response.json()
         
         print(f"\n📊 Results for {job_id}:")
-        print(f"Status: {response_data['status']}")
-        print(f"Top Words Found: {response_data['top_words']}")
+        print(f"Status: {response_data.get('status')}")
+        
+        # We use .get() here as well to avoid KeyErrors if 'top_words' isn't in the response yet
+        if "top_words" in response_data:
+             print(f"Top Words Found: {response_data.get('top_words')}")
         
     except requests.exceptions.ConnectionError:
         print("\n❌ Error: Could not connect to the API.")
 
-
+# ---------------------------------------------------------
 # Main Menu Loop
-
+# ---------------------------------------------------------
 while True:
     print("\n" + "="*35)
     print(" ☁️ Cloud Computing Analytics UI ☁️")

@@ -31,7 +31,7 @@ def submit_job(request: JobRequest):
         
     elif request.job_type == "spark":
         # The exact command to trigger the PySpark script
-        command = f"/opt/spark/bin/spark-submit /home/hadoop/Interstellar_Project/Spark/spark_script.py {request.dataset} {output_dir}"
+        command = f"/opt/spark/bin/spark-submit /home/hadoop/Interstellar_Project/Spark/amazon_reviews_top_words.py --input {request.dataset} --output {output_dir}"
         
     else:
         return {"status": "Error", "error": "Invalid job type. Choose 'hadoop' or 'spark'."}
