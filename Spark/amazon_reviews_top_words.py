@@ -138,30 +138,24 @@ def write_results(
     - `partition_by_rating=True` will partition output by `star_rating`.
     """
     df = df.orderBy("star_rating", "rank")
+
+    # If requested, coalesce before creating the writer so the writer is bound
+    # to the (possibly) coalesced DataFrame.
+    if single_file:
+        df = df.coalesce(1)
+
     writer = df.write.mode("overwrite")
+
     if output_format == "parquet":
         if partition_by_rating:
-            writer = writer.partitionBy("star_rating").parquet
-        else:
-            writer = writer.parquet
+            writer = writer.partitionBy("star_rating")
+        writer.parquet(output_path)
     else:
         # CSV
         writer = writer.option("header", True)
         if partition_by_rating:
-            writer = writer.partitionBy("star_rating").csv
-        else:
-            writer = writer.csv
-
-    if single_file:
-        # Force a single file output (useful for local/small runs only).
-        df = df.coalesce(1)
-        writer(df, output_path) if callable(writer) else writer(output_path)
-    else:
-        # Normal multi-part write
-        if callable(writer):
-            writer(output_path)
-        else:
-            writer(output_path)
+            writer = writer.partitionBy("star_rating")
+        writer.csv(output_path)
 
 
 def parse_args() -> argparse.Namespace:
