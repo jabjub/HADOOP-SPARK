@@ -60,9 +60,9 @@ def check_results():
     except requests.exceptions.ConnectionError:
         print("\n❌ Error: Could not connect to the API.")
 
-# ---------------------------------------------------------
+
 # Main Menu Loop
-# ---------------------------------------------------------
+
 while True:
     print("\n" + "="*35)
     print(" ☁️ Cloud Computing Analytics UI ☁️")
