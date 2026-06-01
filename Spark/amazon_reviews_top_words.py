@@ -15,15 +15,17 @@ REQUIRED_COLUMNS = ("star_rating", "review_body")
 ALLOWED_RATINGS = (1, 2, 3, 4, 5)
 
 
-def build_spark_session(app_name: str) -> SparkSession:
-    """Create a SparkSession configured to run on YARN."""
-    return (
-        SparkSession.builder
-        .appName(app_name)
-        .master("yarn")
-        .config("spark.submit.deployMode", "client")
-        .getOrCreate()
-    )
+def build_spark_session(app_name: str, master: str = "yarn") -> SparkSession:
+    """Create a SparkSession and allow selecting master (yarn or local[*]).
+
+    When running on YARN we also set deployMode=client; for local testing the
+    deploy mode is not applied.
+    """
+    builder = SparkSession.builder.appName(app_name).master(master)
+    if master.lower() == "yarn":
+        builder = builder.config("spark.submit.deployMode", "client")
+
+    return builder.getOrCreate()
 
 
 def load_reviews(spark: SparkSession, input_path: str) -> DataFrame:
@@ -168,7 +170,7 @@ def parse_args() -> argparse.Namespace:
 
 def main():
     args = parse_args()
-    spark = build_spark_session(args.app_name)
+    spark = build_spark_session(args.app_name, getattr(args, "master", "yarn"))
 
     try:
         reviews_df = load_reviews(spark, args.input)
