@@ -7,7 +7,7 @@ import argparse
 from pyspark.sql import SparkSession, Window
 from pyspark.sql import functions as F
 from pyspark.sql import DataFrame
-from pyspark.sql.types import StringType
+from pyspark.sql.types import StringType, StructType, StructField, IntegerType
 from pyspark.ml.feature import StopWordsRemover
 
 
@@ -31,18 +31,29 @@ def build_spark_session(app_name: str, master: str = "yarn") -> SparkSession:
     return builder.getOrCreate()
 
 
-def load_reviews(spark: SparkSession, input_path: str) -> DataFrame:
-    """Load the Amazon reviews dataset from TSV or Parquet."""
-    reader = spark.read.option("header", True).option("inferSchema", True)
+def load_reviews(spark: SparkSession, input_path: str, use_explicit_schema: bool = False) -> DataFrame:
+    """Load the Amazon reviews dataset.
 
+    If `use_explicit_schema` is True the reader will use a small explicit
+    schema (faster for large CSV/TSV inputs) that only defines the
+    `star_rating` and `review_body` columns and relies on header mapping.
+    """
+    # For Parquet we just delegate to parquet reader (schema is embedded).
     if input_path.lower().endswith(".parquet"):
-        df = reader.parquet(input_path)
-    else:
-        # Assume TSV for text-based input. Header and schema inference help when
-        # reading common Amazon review exports.
-        df = reader.option("sep", "\t").csv(input_path)
+        return spark.read.parquet(input_path)
 
-    return df
+    reader = spark.read.option("header", True)
+
+    if use_explicit_schema:
+        schema = StructType([
+            StructField("star_rating", IntegerType(), True),
+            StructField("review_body", StringType(), True),
+        ])
+        reader = reader.schema(schema)
+        return reader.option("sep", "\t").csv(input_path)
+
+    # Default ad-hoc mode: infer schema (slower but convenient).
+    return reader.option("inferSchema", True).option("sep", "\t").csv(input_path)
 
 
 def normalize_reviews(df: DataFrame) -> DataFrame:
@@ -212,6 +223,12 @@ def parse_args() -> argparse.Namespace:
         default=False,
         help="Partition output by `star_rating`",
     )
+    parser.add_argument(
+        "--use-explicit-schema",
+        action="store_true",
+        default=False,
+        help="Use a small explicit schema for faster TSV reading (recommended for large files)",
+    )
     return parser.parse_args()
 
 
@@ -220,7 +237,7 @@ def main():
     spark = build_spark_session(args.app_name, getattr(args, "master", "yarn"))
 
     try:
-        reviews_df = load_reviews(spark, args.input)
+        reviews_df = load_reviews(spark, args.input, use_explicit_schema=getattr(args, "use_explicit_schema", False))
         words_df = prepare_review_words(reviews_df, min_word_length=getattr(args, "min_word_length", 1))
         results_df = top_words_per_rating(words_df, top_n=getattr(args, "top_n", 10))
         write_results(

@@ -73,6 +73,16 @@ spark-submit Spark/amazon_reviews_top_words.py \
 	--output /user/hadoop/amazon_reviews/top_words_out \
 	--min-word-length 3 \
 	--single-file
+
+> Tip: For very large TSV files use `--use-explicit-schema` to avoid `inferSchema` startup cost:
+```bash
+spark-submit Spark/amazon_reviews_top_words.py \
+  --input /user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv \
+  --output /user/hadoop/amazon_reviews/top_words_out \
+  --min-word-length 3 \
+  --single-file \
+  --use-explicit-schema
+```
 ```
 
 ### Re-run (cleanup existing outputs then run)
@@ -101,4 +111,8 @@ hdfs dfs -cat /user/hadoop/amazon_reviews/top_words_out/part-* | head -n 50
 - If you see a 135-byte file in `Dataset/`, it's an LFS pointer — run `git lfs pull` and re-upload.
 - If the job errors on output path, remove with `hdfs dfs -rm -r -f <path>` and retry.
 - Check YARN and Spark UIs for driver/executor logs (YARN at http://hadoop-namenode:8088, Spark UI on port 4040 on the submit VM).
+
+## Environment notes
+- This project was tested with Spark 3.x and PySpark 3.x client libraries. If your cluster runs an older Spark, behaviour may differ.
+- The `--single-file` flag coalesces output to one part file; it is convenient for small runs but may be slow on large datasets.
 
