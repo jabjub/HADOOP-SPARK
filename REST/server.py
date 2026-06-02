@@ -72,8 +72,18 @@ class JobStatusResponse(BaseModel):
     output_path: str
     log_path: str
     command: str
+    created_at: str
+    started_at: Optional[str] = None
+    completed_at: Optional[str] = None
+    duration_seconds: Optional[float] = None
     updated_at: str
     preview: Optional[str] = None
+
+
+def parse_iso_timestamp(value: str) -> datetime.datetime:
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    return datetime.datetime.fromisoformat(value)
 
 
 def load_job_state() -> Dict[str, Dict]:
@@ -191,6 +201,7 @@ def submit_job(request: JobRequest):
         if result["exit_status"] != 0:
             raise RuntimeError(result["stderr"].strip() or "Failed to start remote job")
 
+        now = datetime.datetime.utcnow().isoformat() + "Z"
         state = load_job_state()
         state[job_id] = {
             "job_type": request.job_type,
@@ -204,8 +215,11 @@ def submit_job(request: JobRequest):
             "log_path": log_path,
             "command": command,
             "status": "submitted",
-            "created_at": datetime.datetime.utcnow().isoformat() + "Z",
-            "updated_at": datetime.datetime.utcnow().isoformat() + "Z",
+            "created_at": now,
+            "started_at": now,
+            "completed_at": None,
+            "duration_seconds": None,
+            "updated_at": now,
         }
         save_job_state(state)
 
@@ -236,6 +250,16 @@ def get_job(job_id: str):
         elif check["stdout"].strip() == "missing":
             status = "running"
 
+        if status == "completed" and metadata.get("completed_at") is None:
+            now = datetime.datetime.utcnow()
+            started = parse_iso_timestamp(metadata.get("started_at") or metadata["created_at"])
+            metadata["completed_at"] = now.isoformat() + "Z"
+            metadata["duration_seconds"] = (now - started).total_seconds()
+
+        if status == "running" and metadata.get("started_at") is not None:
+            started = parse_iso_timestamp(metadata["started_at"])
+            metadata["duration_seconds"] = (datetime.datetime.utcnow() - started).total_seconds()
+
         metadata["status"] = status
         metadata["updated_at"] = datetime.datetime.utcnow().isoformat() + "Z"
         save_job_state(state)
@@ -252,6 +276,10 @@ def get_job(job_id: str):
         output_path=metadata["output_path"],
         log_path=metadata["log_path"],
         command=metadata["command"],
+        created_at=metadata["created_at"],
+        started_at=metadata.get("started_at"),
+        completed_at=metadata.get("completed_at"),
+        duration_seconds=metadata.get("duration_seconds"),
         updated_at=metadata["updated_at"],
     )
 
