@@ -9,4 +9,5 @@ services:
       - "8000:8000"
     volumes:
       - ./job_state.json:/app/job_state.json
+      - ./logs:/app/logs
     restart: unless-stopped

@@ -4,10 +4,11 @@ import os
 import secrets
 import shlex
 import csv
+import subprocess
 from threading import Lock
 from typing import Any, Dict, List, Optional
+from pathlib import Path
 
-import paramiko
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field, validator
 
@@ -30,25 +31,29 @@ def require_env(name: str) -> str:
     return value
 
 
-SSH_HOST = require_env("REST_SSH_HOST")
-SSH_USER = require_env("REST_SSH_USER")
-SSH_PASS = require_env("REST_SSH_PASS")
-SSH_KEY_PATH = os.getenv("REST_SSH_KEY_PATH", "")
 HADOOP_JAR_PATH = os.getenv("REST_HADOOP_JAR_PATH", "/home/hadoop/Interstellar_Project/HADOOP/target/distributed-nlp-analyzer-1.0-SNAPSHOT.jar")
 HADOOP_MAIN_CLASS = os.getenv("REST_HADOOP_MAIN_CLASS", "it.unipi.hadoop.nlp.ChainedJobDriver")
 SPARK_SCRIPT_PATH = os.getenv("REST_SPARK_SCRIPT_PATH", "/home/hadoop/Interstellar_Project/Spark/amazon_reviews_top_words.py")
 JOB_OUTPUT_BASE = os.getenv("REST_JOB_OUTPUT_BASE", "/user/hadoop/rest_job_outputs")
 JOB_LOG_BASE = os.getenv("REST_JOB_LOG_BASE", "/home/hadoop/rest_job_logs")
 JOB_STATE_FILE = os.getenv("REST_JOB_STATE_FILE", "job_state.json")
+DEFAULT_DATASET_PATH = os.getenv(
+    "REST_DEFAULT_DATASET",
+    "/user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv",
+)
 
 class JobRequest(BaseModel):
     job_type: str = Field(..., description="Choose 'hadoop' or 'spark'")
-    dataset: str = Field(..., description="HDFS input path for the dataset")
+    dataset: str = Field(
+        DEFAULT_DATASET_PATH,
+        description="HDFS input path for the dataset",
+    )
     reducers: int = Field(1, gt=0, description="Number of reduce tasks or shuffle partitions")
     top_n: int = Field(10, gt=0, le=100, description="Top N words per category")
     output_format: Optional[str] = Field("csv", description="Output format for Spark results (csv or parquet)")
     single_file: bool = Field(False, description="Write Spark results as a single file")
     partition_by_rating: bool = Field(False, description="Partition Spark results by rating")
+    use_explicit_schema: bool = Field(False, description="Use explicit Spark schema for TSV input")
 
     @validator("job_type")
     def valid_job_type(cls, value: str) -> str:
@@ -145,39 +150,46 @@ def generate_job_id(job_type: str) -> str:
     return f"{job_type}_{timestamp}_{suffix}"
 
 
-def build_ssh_client() -> paramiko.SSHClient:
-    client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    connect_kwargs = {
-        "hostname": SSH_HOST,
-        "username": SSH_USER,
-        "timeout": 20,
-        "look_for_keys": False,
-        "allow_agent": False,
-    }
-    if SSH_KEY_PATH:
-        connect_kwargs["key_filename"] = SSH_KEY_PATH
-    else:
-        connect_kwargs["password"] = SSH_PASS
-
-    client.connect(**connect_kwargs)
-    return client
-
-
-def run_remote_command(command: str, is_background: bool = False) -> Dict[str, str]:
-    with build_ssh_client() as ssh:
-        stdin, stdout, stderr = ssh.exec_command(command)
-        stdin.close()
-        
+def run_command(command: str, is_background: bool = False) -> Dict[str, str]:
+    """Execute a command locally on the master node."""
+    try:
         if is_background:
-            import time
-            time.sleep(0.5)
-        
-        exit_status = stdout.channel.recv_exit_status()
+            # Run in background using nohup through shell
+            subprocess.Popen(
+                command,
+                shell=True,
+                start_new_session=True,
+            )
+            return {
+                "stdout": "Background job started",
+                "stderr": "",
+                "exit_status": 0,
+            }
+        else:
+            # Run synchronously and capture output
+            result = subprocess.run(
+                command,
+                shell=True,
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            return {
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+                "exit_status": result.returncode,
+            }
+    except subprocess.TimeoutExpired:
         return {
-            "stdout": stdout.read().decode("utf-8", errors="replace"),
-            "stderr": stderr.read().decode("utf-8", errors="replace"),
-            "exit_status": exit_status,
+            "stdout": "",
+            "stderr": "Command execution timed out",
+            "exit_status": 124,
+        }
+    except Exception as exc:
+        return {
+            "stdout": "",
+            "stderr": str(exc),
+            "exit_status": 1,
         }
 
 
@@ -193,25 +205,24 @@ def build_hadoop_command(dataset: str, output_dir: str, reducers: int, top_n: in
     )
 
 
-def build_spark_command(dataset: str, output_dir: str, reducers: int, top_n: int, output_format: str, single_file: bool, partition_by_rating: bool) -> str:
+def build_spark_command(dataset: str, output_dir: str, reducers: int, top_n: int, output_format: str, single_file: bool, partition_by_rating: bool, use_explicit_schema: bool) -> str:
     quoted_script = shlex.quote(SPARK_SCRIPT_PATH)
     quoted_dataset = shlex.quote(dataset)
     quoted_output = shlex.quote(output_dir)
-    
-   
+
     flags = [
-        f"--input {quoted_dataset}", 
-        f"--output {quoted_output}", 
-        f"--top-n {top_n}", 
-        f"--output-format {output_format}", 
-        "--use-explicit-schema"
+        f"--input {quoted_dataset}",
+        f"--output {quoted_output}",
+        f"--top-n {top_n}",
+        f"--output-format {output_format}",
     ]
+    if use_explicit_schema:
+        flags.append("--use-explicit-schema")
     if single_file:
         flags.append("--single-file")
     if partition_by_rating:
         flags.append("--partition-by-rating")
 
-    
     return f"/opt/spark/bin/spark-submit --master yarn --conf spark.sql.shuffle.partitions={reducers} {quoted_script} {' '.join(flags)}"
 
 
@@ -331,17 +342,18 @@ def submit_job(request: JobRequest):
             request.output_format,
             request.single_file,
             request.partition_by_rating,
+            request.use_explicit_schema,
         )
 
     
     background_command = f"mkdir -p {shlex.quote(JOB_LOG_BASE)} && nohup {command} > {shlex.quote(log_path)} 2>&1 </dev/null &"
 
     try:
-        result = run_remote_command(background_command, is_background=True)
+        result = run_command(background_command, is_background=True)
         if result["exit_status"] != 0:
             raise RuntimeError(result["stderr"].strip() or "Failed to start remote job")
 
-        now = datetime.datetime.utcnow().isoformat() + "Z"
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
         state = load_job_state()
         state[job_id] = {
             "job_type": request.job_type,
@@ -371,7 +383,10 @@ def submit_job(request: JobRequest):
             message="Job submitted successfully. Use /api/jobs/{job_id} or /api/jobs/{job_id}/results to check status and output.",
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        import traceback
+        error_msg = f"{type(exc).__name__}: {str(exc)}\n{traceback.format_exc()}"
+        print(f"Error submitting job {job_id}: {error_msg}", flush=True)
+        raise HTTPException(status_code=500, detail=f"Failed to submit job: {str(exc)}")
 
 
 @app.post("/api/jobs/submit", include_in_schema=False, response_model=JobResponse)
@@ -389,31 +404,31 @@ def get_job(job_id: str):
     try:
         status = metadata.get("status", "submitted")
         hdfs_test_command = format_hdfs_test_command(get_output_success_path(metadata["output_path"]))
-        check = run_remote_command(hdfs_test_command)
+        check = run_command(hdfs_test_command)
         if check["stdout"].strip() == "exists":
             status = "completed"
         elif check["stdout"].strip() == "missing":
             status = "running"
 
-            elapsed_seconds = (datetime.datetime.utcnow() - parse_iso_timestamp(metadata.get("created_at", metadata["created_at"]))).total_seconds()
+            elapsed_seconds = (datetime.datetime.now(datetime.timezone.utc) - parse_iso_timestamp(metadata.get("created_at", metadata["created_at"]))).total_seconds()
             if elapsed_seconds > 30:
                 error_check = build_log_error_check_command(metadata["log_path"])
-                error_result = run_remote_command(error_check)
+                error_result = run_command(error_check)
                 if error_result["stdout"].strip():
                     status = "failed"
 
         if status == "completed" and metadata.get("completed_at") is None:
-            now = datetime.datetime.utcnow()
+            now = datetime.datetime.now(datetime.timezone.utc)
             started = parse_iso_timestamp(metadata.get("started_at") or metadata["created_at"])
-            metadata["completed_at"] = now.isoformat() + "Z"
+            metadata["completed_at"] = now.isoformat().replace("+00:00", "Z")
             metadata["duration_seconds"] = (now - started).total_seconds()
 
         if status == "running" and metadata.get("started_at") is not None:
             started = parse_iso_timestamp(metadata["started_at"])
-            metadata["duration_seconds"] = (datetime.datetime.utcnow() - started).total_seconds()
+            metadata["duration_seconds"] = (datetime.datetime.now(datetime.timezone.utc) - started).total_seconds()
 
         metadata["status"] = status
-        metadata["updated_at"] = datetime.datetime.utcnow().isoformat() + "Z"
+        metadata["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
         save_job_state(state)
     except Exception:
         status = metadata.get("status", "submitted")
@@ -455,7 +470,7 @@ def get_job_results(job_id: str):
     command = build_result_fetch_command({**metadata, "job_id": job_id})
 
     try:
-        result = run_remote_command(command)
+        result = run_command(command)
         if result["exit_status"] != 0 or not result["stdout"].strip():
             raise HTTPException(
                 status_code=404,

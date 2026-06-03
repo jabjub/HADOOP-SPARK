@@ -1,17 +1,61 @@
 import os
 import sys
 import time
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import requests
 
+# If the client runs on a different host than the master node, set REST_SERVER_URL
+# to the master node address, e.g. http://10.1.1.5:8000
 SERVER_URL = os.getenv("REST_SERVER_URL", "http://localhost:8000")
+DEFAULT_DATASET_PATH = os.getenv(
+    "REST_DEFAULT_DATASET",
+    "/user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv",
+)
 
 
 def print_response(label: str, payload: Dict[str, Any]) -> None:
     print(f"\n{label}")
     for key, value in payload.items():
         print(f"- {key}: {value}")
+
+
+def poll_job_until_completion(job_id: str, poll_interval: int = 5, timeout: Optional[int] = 3600) -> None:
+    """Poll the REST API until the job reaches a terminal state, then fetch results."""
+    start = time.time()
+    print(f"Polling job {job_id} every {poll_interval}s (timeout {timeout}s)...")
+    while True:
+        try:
+            resp = requests.get(f"{SERVER_URL}/api/jobs/{job_id}", timeout=30)
+            resp.raise_for_status()
+            data = resp.json()
+        except requests.exceptions.RequestException as e:
+            print(f"Error polling job status: {e}; retrying in {poll_interval}s")
+            if timeout and time.time() - start > timeout:
+                print("Polling timed out.")
+                return
+            time.sleep(poll_interval)
+            continue
+
+        status = data.get("status")
+        updated = data.get("updated_at")
+        print(f"- {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} STATUS: {status} (updated_at={updated})")
+
+        if status not in {"running", "submitted"}:
+            try:
+                results_resp = requests.get(f"{SERVER_URL}/api/jobs/{job_id}/results", timeout=60)
+                results_resp.raise_for_status()
+                results_data = results_resp.json()
+                print_response(f"✅ Final results for {job_id}:", results_data)
+            except requests.exceptions.RequestException as e:
+                print(f"Failed to fetch results: {e}")
+            return
+
+        if timeout and time.time() - start > timeout:
+            print("Polling timed out.")
+            return
+
+        time.sleep(poll_interval)
 
 
 def submit_analytics_job() -> None:
@@ -22,10 +66,10 @@ def submit_analytics_job() -> None:
         print("Invalid choice. Please choose 'hadoop' or 'spark'.")
         return
 
-    dataset = input("Enter HDFS dataset path (e.g., /user/hadoop/data/amazon_reviews_us_Automotive_v1_00.tsv): ").strip()
+    dataset = input("Enter HDFS dataset path (press Enter to use default): ").strip()
     if not dataset:
-        print("Dataset path cannot be empty.")
-        return
+        dataset = DEFAULT_DATASET_PATH
+        print(f"Using default dataset path: {dataset}")
 
     reducers_input = input("Enter number of reducers / shuffle partitions [default 2]: ").strip()
     reducers = int(reducers_input) if reducers_input.isdigit() and int(reducers_input) > 0 else 2
@@ -44,8 +88,10 @@ def submit_analytics_job() -> None:
         single_file = input("Write Spark output to a single file? (y/N): ").strip().lower() == "y"
 
     partition_by_rating = False
+    use_explicit_schema = False
     if job_type == "spark":
         partition_by_rating = input("Partition Spark output by star rating? (y/N): ").strip().lower() == "y"
+        use_explicit_schema = input("Use explicit Spark TSV schema? (y/N): ").strip().lower() == "y"
 
     payload: Dict[str, Any] = {
         "job_type": job_type,
@@ -55,6 +101,7 @@ def submit_analytics_job() -> None:
         "output_format": output_format,
         "single_file": single_file,
         "partition_by_rating": partition_by_rating,
+        "use_explicit_schema": use_explicit_schema,
     }
 
     try:
@@ -62,6 +109,14 @@ def submit_analytics_job() -> None:
         response.raise_for_status()
         response_data = response.json()
         print_response("✅ Job submitted successfully:", response_data)
+        # Optionally wait for completion and fetch results
+        wait_choice = input("Wait for job to complete and fetch results? (y/N): ").strip().lower()
+        if wait_choice == "y":
+            job_id = response_data.get("job_id")
+            if job_id:
+                poll_job_until_completion(job_id)
+            else:
+                print("No job_id returned by server; cannot poll status.")
     except requests.exceptions.RequestException as exc:
         print(f"\n❌ Request failed: {exc}")
 
@@ -74,7 +129,7 @@ def get_job_status() -> None:
         return
 
     try:
-        response = requests.get(f"{SERVER_URL}/api/jobs/{job_id}", timeout=15)
+        response = requests.get(f"{SERVER_URL}/api/jobs/{job_id}", timeout=30)
         response.raise_for_status()
         response_data = response.json()
         print_response(f"✅ Job status for {job_id}:", response_data)
@@ -90,7 +145,7 @@ def check_results() -> None:
         return
 
     try:
-        response = requests.get(f"{SERVER_URL}/api/jobs/{job_id}/results", timeout=15)
+        response = requests.get(f"{SERVER_URL}/api/jobs/{job_id}/results", timeout=30)
         response.raise_for_status()
         response_data = response.json()
         print_response(f"✅ Results for {job_id}:", response_data)
