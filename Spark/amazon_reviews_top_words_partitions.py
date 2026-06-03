@@ -21,6 +21,8 @@ from pyspark.ml.feature import StopWordsRemover
 
 REQUIRED_COLUMNS = ("star_rating", "review_body")
 ALLOWED_RATINGS = (1, 2, 3, 4, 5)
+DEFAULT_INPUT_PATH = "/user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv"
+DEFAULT_OUTPUT_PATH = "/user/hadoop/amazon_reviews/top_words_out"
 TOKEN_CLEAN_REGEX = r"[^a-z0-9\s]"
 
 
@@ -98,8 +100,8 @@ def write_results(df: DataFrame, output_path: str, single_file: bool = False, pa
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Top N words per star rating with configurable partitions")
-    p.add_argument("--input", required=True)
-    p.add_argument("--output", required=True)
+    p.add_argument("--input", default=DEFAULT_INPUT_PATH, help=f"HDFS input path (default: {DEFAULT_INPUT_PATH})")
+    p.add_argument("--output", default=DEFAULT_OUTPUT_PATH, help=f"HDFS output path (default: {DEFAULT_OUTPUT_PATH})")
     p.add_argument("--ratings", type=str, default="all", help="Comma-separated star ratings to include, e.g. '1' or '1,2' or 'all' (default)")
     p.add_argument("--num-partitions", type=int, default=5, help="Number of partitions to repartition to (default 5)")
     p.add_argument("--min-word-length", type=int, default=1)

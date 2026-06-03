@@ -14,6 +14,8 @@ from pyspark.ml.feature import StopWordsRemover
 
 REQUIRED_COLUMNS = ("star_rating", "review_body")
 ALLOWED_RATINGS = (1, 2, 3, 4, 5)
+DEFAULT_INPUT_PATH = "/user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv"
+DEFAULT_OUTPUT_PATH = "/user/hadoop/amazon_reviews/top_words_out"
 # Normalize tokens by removing characters not in this class (lowercased first).
 # Allows letters and digits; change here to disallow digits if desired.
 TOKEN_CLEAN_REGEX = r"[^a-z0-9\s]"
@@ -212,13 +214,13 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--input",
-        required=True,
-        help="HDFS input path to TSV or Parquet reviews data",
+        default=DEFAULT_INPUT_PATH,
+        help=f"HDFS input path to TSV or Parquet reviews data (default: {DEFAULT_INPUT_PATH})",
     )
     parser.add_argument(
         "--output",
-        required=True,
-        help="HDFS output path for CSV results",
+        default=DEFAULT_OUTPUT_PATH,
+        help=f"HDFS output path for CSV results (default: {DEFAULT_OUTPUT_PATH})",
     )
     parser.add_argument(
         "--app-name",
