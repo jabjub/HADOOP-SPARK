@@ -36,16 +36,22 @@ hdfs dfs -put -f Dataset/amazon_reviews_us_Automotive_v1_00.tsv /user/hadoop/ama
 
 ### 4. Run the Spark job
 
+The Spark script now defaults to these HDFS paths, so you only need to pass them when you want a different location:
+
+- Input: `/user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv`
+- Output: `/user/hadoop/amazon_reviews/top_words_out`
+
 ```bash
 hdfs dfs -rm -r -f /user/hadoop/amazon_reviews/top_words_out
 
 spark-submit Spark/amazon_reviews_top_words.py \
-  --input /user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv \
-  --output /user/hadoop/amazon_reviews/top_words_out \
   --min-word-length 3 \
+  --ratings 1,2 \
   --single-file \
   --use-explicit-schema
 ```
+
+If you want a different rating filter, change `--ratings` to `1`, `1,2`, or omit it for all ratings.
 
 ### 5. Run the Spark job with 5 partitions
 
@@ -53,9 +59,9 @@ spark-submit Spark/amazon_reviews_top_words.py \
 hdfs dfs -rm -r -f /user/hadoop/amazon_reviews/top_words_out_5part
 
 spark-submit Spark/amazon_reviews_top_words_partitions.py \
-  --input /user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv \
   --output /user/hadoop/amazon_reviews/top_words_out_5part \
   --min-word-length 3 \
+  --ratings all \
   --num-partitions 5 \
   --use-explicit-schema
 ```
@@ -116,6 +122,7 @@ hdfs dfs -cat /user/hadoop/amazon_reviews/top_words_out/part-* | head -n 20
 ## Notes
 
 - The Spark job is written in a course-style read -> transform -> aggregate flow.
+- The Spark job defaults to the standard input/output HDFS paths, but you can still override `--input` and `--output` when needed.
 - The REST service is containerized with Docker Compose.
 - If your cluster uses different paths, update them in `REST/.env` before starting the REST container.
 - The 5-partition Spark variant is in `Spark/amazon_reviews_top_words_partitions.py`.
