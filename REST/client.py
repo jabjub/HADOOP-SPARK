@@ -58,7 +58,7 @@ def submit_analytics_job() -> None:
     }
 
     try:
-        response = requests.post(f"{SERVER_URL}/api/jobs/submit", json=payload, timeout=15)
+        response = requests.post(f"{SERVER_URL}/api/jobs", json=payload, timeout=60)
         response.raise_for_status()
         response_data = response.json()
         print_response("✅ Job submitted successfully:", response_data)
@@ -90,7 +90,7 @@ def check_results() -> None:
         return
 
     try:
-        response = requests.get(f"{SERVER_URL}/api/jobs/results", params={"job_id": job_id}, timeout=15)
+        response = requests.get(f"{SERVER_URL}/api/jobs/{job_id}/results", timeout=15)
         response.raise_for_status()
         response_data = response.json()
         print_response(f"✅ Results for {job_id}:", response_data)

@@ -3,20 +3,27 @@ import json
 import os
 import secrets
 import shlex
+import csv
 from pathlib import Path
-from typing import Dict, Optional
+from threading import Lock
+from typing import Any, Dict, List, Optional
 
 import paramiko
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field, validator
 
-app = FastAPI(title="Cloud Computing Analytics API")
+app = FastAPI(
+    title="Cloud Computing Analytics API",
+    description="REST API for submitting and tracking Hadoop and Spark jobs on a remote cluster.",
+)
+
+_JOB_STATE_LOCK = Lock()
 
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "service": "Cloud Computing Analytics API"}
 
-# Configuration via environment variables for easier containerization and deployment.
+
 SSH_HOST = os.getenv("REST_SSH_HOST", "10.1.1.5")
 SSH_USER = os.getenv("REST_SSH_USER", "hadoop")
 SSH_PASS = os.getenv("REST_SSH_PASS", "123")
@@ -62,6 +69,12 @@ class JobResponse(BaseModel):
     command: str
     message: Optional[str] = None
 
+
+class JobResultRow(BaseModel):
+    star_rating: int
+    word: str
+    count: int
+
 class JobStatusResponse(BaseModel):
     job_id: str
     status: str
@@ -70,6 +83,9 @@ class JobStatusResponse(BaseModel):
     reducers: int
     top_n: int
     output_path: str
+    output_format: Optional[str]
+    single_file: Optional[bool]
+    partition_by_rating: Optional[bool]
     log_path: str
     command: str
     created_at: str
@@ -80,6 +96,19 @@ class JobStatusResponse(BaseModel):
     preview: Optional[str] = None
 
 
+class JobResultResponse(BaseModel):
+    job_id: str
+    status: str
+    output_path: str
+    job_type: str
+    output_format: Optional[str]
+    top_n: int
+    reducers: int
+    results: List[JobResultRow]
+    execution_stats: Dict[str, Optional[Any]]
+    preview: Optional[str] = None
+
+
 def parse_iso_timestamp(value: str) -> datetime.datetime:
     if value.endswith("Z"):
         value = value[:-1] + "+00:00"
@@ -87,19 +116,23 @@ def parse_iso_timestamp(value: str) -> datetime.datetime:
 
 
 def load_job_state() -> Dict[str, Dict]:
-    if not os.path.exists(JOB_STATE_FILE):
-        return {}
+    with _JOB_STATE_LOCK:
+        if not os.path.exists(JOB_STATE_FILE):
+            return {}
 
-    try:
-        with open(JOB_STATE_FILE, "r", encoding="utf-8") as descriptor:
-            return json.load(descriptor)
-    except (json.JSONDecodeError, OSError):
-        return {}
+        try:
+            with open(JOB_STATE_FILE, "r", encoding="utf-8") as descriptor:
+                return json.load(descriptor)
+        except (json.JSONDecodeError, OSError):
+            return {}
 
 
 def save_job_state(state: Dict[str, Dict]) -> None:
-    with open(JOB_STATE_FILE, "w", encoding="utf-8") as descriptor:
-        json.dump(state, descriptor, indent=2)
+    with _JOB_STATE_LOCK:
+        temp_file = f"{JOB_STATE_FILE}.tmp"
+        with open(temp_file, "w", encoding="utf-8") as descriptor:
+            json.dump(state, descriptor, indent=2)
+        os.replace(temp_file, JOB_STATE_FILE)
 
 
 def generate_job_id(job_type: str) -> str:
@@ -127,9 +160,15 @@ def build_ssh_client() -> paramiko.SSHClient:
     return client
 
 
-def run_remote_command(command: str) -> Dict[str, str]:
+def run_remote_command(command: str, is_background: bool = False) -> Dict[str, str]:
     with build_ssh_client() as ssh:
         stdin, stdout, stderr = ssh.exec_command(command)
+        stdin.close()
+        
+        if is_background:
+            import time
+            time.sleep(0.5)
+        
         exit_status = stdout.channel.recv_exit_status()
         return {
             "stdout": stdout.read().decode("utf-8", errors="replace"),
@@ -145,8 +184,8 @@ def build_hadoop_command(dataset: str, output_dir: str, reducers: int, top_n: in
     quoted_job1 = shlex.quote(job1_dir)
     quoted_output = shlex.quote(output_dir)
     return (
-        f"/opt/hadoop/bin/hadoop jar -D mapreduce.job.reduces={reducers} "
-        f"{quoted_jar} {HADOOP_MAIN_CLASS} {quoted_dataset} {quoted_job1} {quoted_output} {top_n}"
+        f"/opt/hadoop/bin/hadoop jar {quoted_jar} {HADOOP_MAIN_CLASS} "
+        f"-D mapreduce.job.reduces={reducers} {quoted_dataset} {quoted_job1} {quoted_output} {top_n}"
     )
 
 
@@ -154,12 +193,21 @@ def build_spark_command(dataset: str, output_dir: str, reducers: int, top_n: int
     quoted_script = shlex.quote(SPARK_SCRIPT_PATH)
     quoted_dataset = shlex.quote(dataset)
     quoted_output = shlex.quote(output_dir)
-    flags = [f"--input {quoted_dataset}", f"--output {quoted_output}", f"--top-n {top_n}", f"--output-format {output_format}", f"--use-explicit-schema", f"--shuffle-partitions {reducers}"]
+    
+   
+    flags = [
+        f"--input {quoted_dataset}", 
+        f"--output {quoted_output}", 
+        f"--top-n {top_n}", 
+        f"--output-format {output_format}", 
+        "--use-explicit-schema"
+    ]
     if single_file:
         flags.append("--single-file")
     if partition_by_rating:
         flags.append("--partition-by-rating")
 
+    
     return f"/opt/spark/bin/spark-submit --master yarn --conf spark.sql.shuffle.partitions={reducers} {quoted_script} {' '.join(flags)}"
 
 
@@ -175,7 +223,94 @@ def format_hdfs_test_command(path: str) -> str:
     return f"/opt/hadoop/bin/hadoop fs -test -e {shlex.quote(path)} && echo exists || echo missing"
 
 
-@app.post("/api/jobs/submit", response_model=JobResponse)
+def build_log_error_check_command(log_path: str) -> str:
+    quoted_log = shlex.quote(log_path)
+    return (
+        f"if [ -f {quoted_log} ]; then "
+        f"grep -E '^(ERROR|Exception|FATAL|Failed)' {quoted_log} | tail -n 5; "
+        "fi"
+    )
+
+
+def build_spark_preview_command(output_path: str, job_id: str) -> str:
+    script_path = f"/tmp/rest_preview_{job_id}.py"
+    script = (
+        "from pyspark.sql import SparkSession\n"
+        "spark = SparkSession.builder.master('yarn').appName('InterstellarResultPreview').getOrCreate()\n"
+        f"df = spark.read.parquet({json.dumps(output_path)})\n"
+        "if 'rank' in df.columns:\n"
+        "    df = df.orderBy('star_rating','rank')\n"
+        "else:\n"
+        "    df = df.orderBy('star_rating')\n"
+        "for row in df.limit(200).collect():\n"
+        "    values = []\n"
+        "    for col_name in ['star_rating','word','word_count','rank']:\n"
+        "        if col_name in df.columns:\n"
+        "            value = getattr(row, col_name)\n"
+        "            values.append('' if value is None else str(value))\n"
+        "    print(','.join(values))\n"
+        "spark.stop()\n"
+    )
+    return (
+        f"cat > {shlex.quote(script_path)} <<'PY'\n{script}PY\n"
+        f"/opt/spark/bin/spark-submit --master yarn --conf spark.submit.deployMode=client {shlex.quote(script_path)}; "
+        f"rm -f {shlex.quote(script_path)}"
+    )
+
+
+def build_result_fetch_command(metadata: Dict[str, object]) -> str:
+    output_dir = metadata["output_path"]
+    if metadata["job_type"] == "spark" and metadata.get("output_format") == "parquet":
+        return build_spark_preview_command(output_dir, metadata["job_id"])
+
+    quoted_output = shlex.quote(output_dir)
+    return (
+        f"/opt/hadoop/bin/hadoop fs -cat {quoted_output}/part-* {quoted_output}/*/part-* | head -n 500"
+    )
+
+
+def parse_result_line(line: str, metadata: Dict[str, object]) -> Optional[Dict[str, object]]:
+    line = line.strip()
+    if not line:
+        return None
+    if line.lstrip().lower().startswith("star_rating"):
+        return None
+
+    if "," in line and "\t" not in line:
+        try:
+            parts = next(csv.reader([line]))
+        except Exception:
+            parts = line.split("\t")
+    else:
+        parts = line.split("\t")
+    parts = [part.strip() for part in parts if part.strip()]
+    if len(parts) < 3:
+        return None
+
+    try:
+        rating = int(parts[0])
+        word = parts[1]
+        count = int(parts[2])
+    except ValueError:
+        return None
+
+    return {
+        "star_rating": rating,
+        "word": word,
+        "count": count,
+    }
+
+
+def parse_results(raw: str, metadata: Dict[str, object]) -> List[Dict[str, object]]:
+    rows = []
+    for line in raw.splitlines():
+        item = parse_result_line(line, metadata)
+        if item is not None:
+            rows.append(item)
+    return rows
+
+
+@app.post("/api/jobs", response_model=JobResponse)
 def submit_job(request: JobRequest):
     job_id = generate_job_id(request.job_type)
     output_dir = f"{JOB_OUTPUT_BASE}/{job_id}"
@@ -194,10 +329,11 @@ def submit_job(request: JobRequest):
             request.partition_by_rating,
         )
 
-    background_command = f"mkdir -p {shlex.quote(JOB_LOG_BASE)} && nohup {command} > {shlex.quote(log_path)} 2>&1 &"
+    
+    background_command = f"mkdir -p {shlex.quote(JOB_LOG_BASE)} && nohup {command} > {shlex.quote(log_path)} 2>&1 </dev/null &"
 
     try:
-        result = run_remote_command(background_command)
+        result = run_remote_command(background_command, is_background=True)
         if result["exit_status"] != 0:
             raise RuntimeError(result["stderr"].strip() or "Failed to start remote job")
 
@@ -228,10 +364,15 @@ def submit_job(request: JobRequest):
             status="submitted",
             output_path=output_dir,
             command=command,
-            message="Job submitted successfully. Use /api/jobs/{job_id} or /api/jobs/results to check status and output.",
+            message="Job submitted successfully. Use /api/jobs/{job_id} or /api/jobs/{job_id}/results to check status and output.",
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/jobs/submit", include_in_schema=False, response_model=JobResponse)
+def submit_job_legacy(request: JobRequest):
+    return submit_job(request)
 
 
 @app.get("/api/jobs/{job_id}", response_model=JobStatusResponse)
@@ -249,6 +390,13 @@ def get_job(job_id: str):
             status = "completed"
         elif check["stdout"].strip() == "missing":
             status = "running"
+
+            elapsed_seconds = (datetime.datetime.utcnow() - parse_iso_timestamp(metadata.get("created_at", metadata["created_at"]))).total_seconds()
+            if elapsed_seconds > 30:
+                error_check = build_log_error_check_command(metadata["log_path"])
+                error_result = run_remote_command(error_check)
+                if error_result["stdout"].strip():
+                    status = "failed"
 
         if status == "completed" and metadata.get("completed_at") is None:
             now = datetime.datetime.utcnow()
@@ -274,6 +422,9 @@ def get_job(job_id: str):
         reducers=metadata["reducers"],
         top_n=metadata["top_n"],
         output_path=metadata["output_path"],
+        output_format=metadata.get("output_format"),
+        single_file=metadata.get("single_file"),
+        partition_by_rating=metadata.get("partition_by_rating"),
         log_path=metadata["log_path"],
         command=metadata["command"],
         created_at=metadata["created_at"],
@@ -284,15 +435,20 @@ def get_job(job_id: str):
     )
 
 
-@app.get("/api/jobs/results")
-def get_results(job_id: str = Query(..., description="Job ID assigned at submission")):
+@app.get("/api/jobs/status/{job_id}", response_model=JobStatusResponse, include_in_schema=True)
+def get_job_status_alias(job_id: str):
+    return get_job(job_id)
+
+
+@app.get("/api/jobs/{job_id}/results", response_model=JobResultResponse)
+def get_job_results(job_id: str):
     state = load_job_state()
     metadata = state.get(job_id)
     if metadata is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
     output_dir = metadata["output_path"]
-    command = f"/opt/hadoop/bin/hadoop fs -cat {shlex.quote(output_dir)}/part-* | head -n 200"
+    command = build_result_fetch_command({**metadata, "job_id": job_id})
 
     try:
         result = run_remote_command(command)
@@ -305,13 +461,37 @@ def get_results(job_id: str = Query(..., description="Job ID assigned at submiss
                 ),
             )
 
-        return {
-            "job_id": job_id,
-            "status": "completed",
-            "output_path": output_dir,
-            "results_preview": result["stdout"].strip(),
-        }
+        parsed_results = parse_results(result["stdout"], {**metadata, "job_id": job_id})
+        return JobResultResponse(
+            job_id=job_id,
+            status="completed",
+            output_path=output_dir,
+            job_type=metadata["job_type"],
+            output_format=metadata.get("output_format"),
+            top_n=metadata["top_n"],
+            reducers=metadata["reducers"],
+            results=parsed_results,
+            execution_stats={
+                "log_path": metadata["log_path"],
+                "command": metadata["command"],
+                "created_at": metadata["created_at"],
+                "updated_at": metadata["updated_at"],
+                "completed_at": metadata.get("completed_at"),
+                "duration_seconds": metadata.get("duration_seconds"),
+            },
+            preview=result["stdout"].strip().splitlines()[:20] and "\n".join(result["stdout"].strip().splitlines()[:20]) or None,
+        )
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/jobs/results/{job_id}", response_model=JobResultResponse, include_in_schema=True)
+def get_job_results_alias(job_id: str):
+    return get_job_results(job_id)
+
+
+@app.get("/api/jobs/results", include_in_schema=False)
+def get_results_legacy(job_id: str = Query(..., description="Job ID assigned at submission")):
+    return get_job_results(job_id)
