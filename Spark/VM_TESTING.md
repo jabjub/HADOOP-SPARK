@@ -6,6 +6,13 @@ This project is designed to run on your Hadoop YARN cluster with 1 namenode and 
 
 The Spark job reads the Amazon Automotive review TSV, uses `star_rating` and `review_body`, removes stop words, counts word frequency per rating, keeps the top 10 words per star rating, and writes the result back to HDFS as CSV.
 
+The script now defaults to:
+
+- Input: `/user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv`
+- Output: `/user/hadoop/amazon_reviews/top_words_out`
+
+You can also restrict the job to selected star ratings with `--ratings`, for example `1`, `1,2`, or `all`.
+
 ## Cluster requirements
 
 - 1 namenode
@@ -69,17 +76,16 @@ hdfs dfs -put -f Dataset/amazon_reviews_us_Automotive_v1_00.tsv /user/hadoop/ama
 hdfs dfs -rm -r -f /user/hadoop/amazon_reviews/top_words_out
 
 spark-submit Spark/amazon_reviews_top_words.py \
-	--input /user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv \
-	--output /user/hadoop/amazon_reviews/top_words_out \
 	--min-word-length 3 \
+	--ratings 1,2 \
 	--single-file
 ```
+
+If you want all star ratings, omit `--ratings` or pass `--ratings all`.
 
 > Tip: For very large TSV files use `--use-explicit-schema` to avoid `inferSchema` startup cost:
 ```bash
 spark-submit Spark/amazon_reviews_top_words.py \
-  --input /user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv \
-  --output /user/hadoop/amazon_reviews/top_words_out \
   --min-word-length 3 \
   --single-file \
   --use-explicit-schema
@@ -95,9 +101,9 @@ hdfs dfs -rm -r -f /user/hadoop/amazon_reviews/top_words_out
 ```bash
 hdfs dfs -rm -r -f /user/hadoop/amazon_reviews/top_words_parted
 spark-submit Spark/amazon_reviews_top_words.py \
-	--input /user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv \
 	--output /user/hadoop/amazon_reviews/top_words_parted \
 	--min-word-length 3 \
+	--ratings 1 \
 	--partition-by-rating
 ```
 
@@ -110,6 +116,7 @@ hdfs dfs -cat /user/hadoop/amazon_reviews/top_words_out/part-* | head -n 50
 ### Quick troubleshooting
 - If you see a 135-byte file in `Dataset/`, it's an LFS pointer — run `git lfs pull` and re-upload.
 - If the job errors on output path, remove with `hdfs dfs -rm -r -f <path>` and retry.
+- The default output path is `/user/hadoop/amazon_reviews/top_words_out`; override `--output` only when you want a different HDFS destination.
 - Check YARN and Spark UIs for driver/executor logs (YARN at http://hadoop-namenode:8088, Spark UI on port 4040 on the submit VM).
 
 ## Environment notes
