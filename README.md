@@ -83,6 +83,15 @@ cd REST
 docker compose up --build
 ```
 
+If you only want the exact command for the REST container, use:
+
+```bash
+cd REST
+docker compose up
+```
+
+Use `docker compose up --build` the first time, then `docker compose up` on later runs if the image does not need rebuilding.
+
 ### 8. Run the REST client
 
 In another terminal:
