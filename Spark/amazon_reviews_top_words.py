@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from typing import List, Optional
 
 from pyspark.sql import SparkSession, Window
 from pyspark.sql import functions as F
@@ -79,7 +80,11 @@ def normalize_reviews(df: DataFrame) -> DataFrame:
     )
 
 
-def prepare_review_words(df: DataFrame, min_word_length: int = 1) -> DataFrame:
+def prepare_review_words(
+    df: DataFrame,
+    min_word_length: int = 1,
+    allowed_ratings: Optional[List[int]] = None,
+) -> DataFrame:
     """Clean review text, tokenize it, and remove stop words.
 
     Args:
@@ -87,6 +92,11 @@ def prepare_review_words(df: DataFrame, min_word_length: int = 1) -> DataFrame:
         min_word_length: minimum token length to keep.
     """
     base_df = normalize_reviews(df)
+
+    # Optionally filter to only the requested star ratings to save work.
+    if allowed_ratings is not None:
+        # unpack list into .isin varargs
+        base_df = base_df.filter(F.col("star_rating").isin(*allowed_ratings))
 
     # Normalize text by lowercasing and removing punctuation/numbers.
     cleaned_df = base_df.withColumn(
@@ -117,6 +127,33 @@ def prepare_review_words(df: DataFrame, min_word_length: int = 1) -> DataFrame:
         words_df.filter(F.col("word") != "")
         .filter(F.length(F.col("word")) >= F.lit(min_word_length))
     )
+
+def _parse_ratings_arg(ratings_arg: str) -> Optional[List[int]]:
+    """Parse the `--ratings` CLI value.
+
+    Accepts a comma-separated list like "1,2" or the keyword "all".
+    Returns None for "all" meaning no filtering, otherwise a list of ints.
+    """
+    if ratings_arg is None:
+        return None
+    arg = ratings_arg.strip().lower()
+    if arg == "all" or arg == "":
+        return None
+
+    parts = [p.strip() for p in arg.split(",") if p.strip() != ""]
+    if not parts:
+        return None
+
+    try:
+        values = [int(p) for p in parts]
+    except ValueError:
+        raise ValueError("Invalid --ratings value; must be comma-separated integers 1..5 or 'all'")
+
+    for v in values:
+        if v not in ALLOWED_RATINGS:
+            raise ValueError(f"Rating {v} is out of allowed range {ALLOWED_RATINGS}")
+
+    return values
 
 
 def top_words_per_rating(words_df: DataFrame, top_n: int = 10) -> DataFrame:
@@ -229,6 +266,12 @@ def parse_args() -> argparse.Namespace:
         default=False,
         help="Use a small explicit schema for faster TSV reading (recommended for large files)",
     )
+    parser.add_argument(
+        "--ratings",
+        type=str,
+        default="all",
+        help="Comma-separated star ratings to include, e.g. '1' or '1,2' or 'all' (default)",
+    )
     return parser.parse_args()
 
 
@@ -237,8 +280,21 @@ def main():
     spark = build_spark_session(args.app_name, getattr(args, "master", "yarn"))
 
     try:
+        # Parse requested ratings (e.g. "1,2" or "all")
+        try:
+            ratings_list = _parse_ratings_arg(getattr(args, "ratings", "all"))
+        except ValueError as err:
+            print("ERROR parsing --ratings:", err)
+            import sys
+
+            sys.exit(2)
+
         reviews_df = load_reviews(spark, args.input, use_explicit_schema=getattr(args, "use_explicit_schema", False))
-        words_df = prepare_review_words(reviews_df, min_word_length=getattr(args, "min_word_length", 1))
+        words_df = prepare_review_words(
+            reviews_df,
+            min_word_length=getattr(args, "min_word_length", 1),
+            allowed_ratings=ratings_list,
+        )
         results_df = top_words_per_rating(words_df, top_n=getattr(args, "top_n", 10))
         write_results(
             results_df,

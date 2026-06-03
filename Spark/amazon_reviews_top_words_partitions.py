@@ -11,6 +11,7 @@ and partition behavior on your YARN cluster.
 from __future__ import annotations
 
 import argparse
+from typing import List, Optional
 
 from pyspark.sql import SparkSession, Window
 from pyspark.sql import functions as F
@@ -59,8 +60,11 @@ def normalize_reviews(df: DataFrame) -> DataFrame:
     )
 
 
-def prepare_review_words(df: DataFrame, min_word_length: int = 1) -> DataFrame:
+def prepare_review_words(df: DataFrame, min_word_length: int = 1, allowed_ratings: Optional[List[int]] = None) -> DataFrame:
     base = normalize_reviews(df)
+
+    if allowed_ratings is not None:
+        base = base.filter(F.col("star_rating").isin(*allowed_ratings))
     cleaned = base.withColumn("clean_review_body", F.lower(F.regexp_replace(F.col("review_body"), TOKEN_CLEAN_REGEX, " ")))
     tokenized = cleaned.withColumn("tokens", F.split(F.col("clean_review_body"), r"\s+"))
     remover = StopWordsRemover(inputCol="tokens", outputCol="filtered_tokens")
@@ -96,6 +100,7 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Top N words per star rating with configurable partitions")
     p.add_argument("--input", required=True)
     p.add_argument("--output", required=True)
+    p.add_argument("--ratings", type=str, default="all", help="Comma-separated star ratings to include, e.g. '1' or '1,2' or 'all' (default)")
     p.add_argument("--num-partitions", type=int, default=5, help="Number of partitions to repartition to (default 5)")
     p.add_argument("--min-word-length", type=int, default=1)
     p.add_argument("--top-n", type=int, default=10)
@@ -112,8 +117,32 @@ def main():
     args = parse_args()
     spark = build_spark_session(args.app_name, args.master)
     try:
+        # parse ratings
+        def _parse_ratings_arg(ratings_arg: str) -> Optional[List[int]]:
+            if ratings_arg is None:
+                return None
+            arg = ratings_arg.strip().lower()
+            if arg == "all" or arg == "":
+                return None
+            parts = [p.strip() for p in arg.split(",") if p.strip() != ""]
+            if not parts:
+                return None
+            values = [int(p) for p in parts]
+            for v in values:
+                if v not in ALLOWED_RATINGS:
+                    raise ValueError(f"Rating {v} is out of allowed range {ALLOWED_RATINGS}")
+            return values
+
+        try:
+            ratings_list = _parse_ratings_arg(getattr(args, "ratings", "all"))
+        except Exception as e:
+            print("ERROR parsing --ratings:", e)
+            import sys
+
+            sys.exit(2)
+
         reviews = load_reviews(spark, args.input, use_explicit_schema=args.use_explicit_schema)
-        words = prepare_review_words(reviews, min_word_length=args.min_word_length)
+        words = prepare_review_words(reviews, min_word_length=args.min_word_length, allowed_ratings=ratings_list)
 
         # Repartition exploded tokens to control parallelism. We include
         # `star_rating` as a partition column so related ratings are colocated.
