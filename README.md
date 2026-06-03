@@ -1,0 +1,112 @@
+# Interstellar Project
+
+Cloud computing project using Hadoop MapReduce, Apache Spark, and a REST service layer.
+
+## Project Parts
+
+- `HADOOP/` - Java MapReduce implementation
+- `Spark/` - PySpark implementation and VM run guide
+- `REST/` - Dockerized REST server and terminal client
+- `Dataset/` - Amazon Automotive review dataset
+
+## How to Start on the VM
+
+These commands assume you are on the namenode or on the VM used to submit jobs.
+
+### 1. Start Hadoop services
+
+```bash
+start-dfs.sh
+start-yarn.sh
+```
+
+### 2. Make sure the dataset is real, not a Git LFS pointer
+
+```bash
+cd ~/Interstellar_Project
+git lfs pull
+```
+
+### 3. Upload the dataset to HDFS
+
+```bash
+hdfs dfs -mkdir -p /user/hadoop/amazon_reviews
+hdfs dfs -put -f Dataset/amazon_reviews_us_Automotive_v1_00.tsv /user/hadoop/amazon_reviews/
+```
+
+### 4. Run the Spark job
+
+```bash
+hdfs dfs -rm -r -f /user/hadoop/amazon_reviews/top_words_out
+
+spark-submit Spark/amazon_reviews_top_words.py \
+  --input /user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv \
+  --output /user/hadoop/amazon_reviews/top_words_out \
+  --min-word-length 3 \
+  --single-file \
+  --use-explicit-schema
+```
+
+### 5. Run the Spark job with 5 partitions
+
+```bash
+hdfs dfs -rm -r -f /user/hadoop/amazon_reviews/top_words_out_5part
+
+spark-submit Spark/amazon_reviews_top_words_partitions.py \
+  --input /user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv \
+  --output /user/hadoop/amazon_reviews/top_words_out_5part \
+  --min-word-length 3 \
+  --num-partitions 5 \
+  --use-explicit-schema
+```
+
+### 6. Run the Hadoop job
+
+```bash
+cd HADOOP
+mvn clean package -DskipTests
+
+hadoop jar target/distributed-nlp-analyzer-1.0-SNAPSHOT.jar \
+  it.unipi.hadoop.nlp.ChainedJobDriver \
+  /data/reviews/reviews.tsv \
+  /tmp/nlp_job1_out \
+  /tmp/nlp_job2_out \
+  50
+```
+
+### 7. Start the REST server
+
+Create a `.env` file inside `REST/` from [REST/.env.example](REST/.env.example), then run:
+
+```bash
+cd REST
+docker compose up --build
+```
+
+### 8. Run the REST client
+
+In another terminal:
+
+```bash
+cd REST
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python client.py
+```
+
+## Quick Verification
+
+Check the Spark output:
+
+```bash
+hdfs dfs -ls /user/hadoop/amazon_reviews/top_words_out
+hdfs dfs -cat /user/hadoop/amazon_reviews/top_words_out/part-* | head -n 20
+```
+
+## Notes
+
+- The Spark job is written in a course-style read -> transform -> aggregate flow.
+- The REST service is containerized with Docker Compose.
+- If your cluster uses different paths, update them in `REST/.env` before starting the REST container.
+- The 5-partition Spark variant is in `Spark/amazon_reviews_top_words_partitions.py`.

@@ -73,6 +73,7 @@ spark-submit Spark/amazon_reviews_top_words.py \
 	--output /user/hadoop/amazon_reviews/top_words_out \
 	--min-word-length 3 \
 	--single-file
+```
 
 > Tip: For very large TSV files use `--use-explicit-schema` to avoid `inferSchema` startup cost:
 ```bash
@@ -82,7 +83,6 @@ spark-submit Spark/amazon_reviews_top_words.py \
   --min-word-length 3 \
   --single-file \
   --use-explicit-schema
-```
 ```
 
 ### Re-run (cleanup existing outputs then run)

@@ -1,0 +1,12 @@
+services:
+  rest-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./job_state.json:/app/job_state.json
+    restart: unless-stopped

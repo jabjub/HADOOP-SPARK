@@ -4,7 +4,6 @@ import os
 import secrets
 import shlex
 import csv
-from pathlib import Path
 from threading import Lock
 from typing import Any, Dict, List, Optional
 
@@ -24,9 +23,16 @@ def health_check():
     return {"status": "ok", "service": "Cloud Computing Analytics API"}
 
 
-SSH_HOST = os.getenv("REST_SSH_HOST", "10.1.1.5")
-SSH_USER = os.getenv("REST_SSH_USER", "hadoop")
-SSH_PASS = os.getenv("REST_SSH_PASS", "123")
+def require_env(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise RuntimeError(f"Missing required environment variable: {name}")
+    return value
+
+
+SSH_HOST = require_env("REST_SSH_HOST")
+SSH_USER = require_env("REST_SSH_USER")
+SSH_PASS = require_env("REST_SSH_PASS")
 SSH_KEY_PATH = os.getenv("REST_SSH_KEY_PATH", "")
 HADOOP_JAR_PATH = os.getenv("REST_HADOOP_JAR_PATH", "/home/hadoop/Interstellar_Project/HADOOP/target/distributed-nlp-analyzer-1.0-SNAPSHOT.jar")
 HADOOP_MAIN_CLASS = os.getenv("REST_HADOOP_MAIN_CLASS", "it.unipi.hadoop.nlp.ChainedJobDriver")
@@ -34,8 +40,6 @@ SPARK_SCRIPT_PATH = os.getenv("REST_SPARK_SCRIPT_PATH", "/home/hadoop/Interstell
 JOB_OUTPUT_BASE = os.getenv("REST_JOB_OUTPUT_BASE", "/user/hadoop/rest_job_outputs")
 JOB_LOG_BASE = os.getenv("REST_JOB_LOG_BASE", "/home/hadoop/rest_job_logs")
 JOB_STATE_FILE = os.getenv("REST_JOB_STATE_FILE", "job_state.json")
-
-Path(JOB_LOG_BASE).mkdir(parents=True, exist_ok=True)
 
 class JobRequest(BaseModel):
     job_type: str = Field(..., description="Choose 'hadoop' or 'spark'")
