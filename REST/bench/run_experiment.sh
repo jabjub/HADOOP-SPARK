@@ -1,16 +1,31 @@
 #!/usr/bin/env bash
-# Simple experiment runner for Interstellar Project benchmarking
-# Usage:
-#   ./run_experiment.sh results.csv spark "--top-n 10 --ratings 1 --reducers 2"
-#   ./run_experiment.sh results.csv hadoop "--top-n 10 --reducers 2"
+# Simple experiment runner for Interstellar Project benchmarking.
+#
+# Spark usage:
+#   ./run_experiment.sh results.csv spark "--top-n 10 --ratings 1,5 --min-word-length 3"
+#
+# Hadoop usage:
+#   ./run_experiment.sh results.csv hadoop "10 2"
+#   (top_n reducers)
 
 set -eu
-OUT_CSV="$1"; shift
-ENGINE="$1"; shift
-EXTRA_ARGS="$@"
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+PROJECT_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
+
+OUT_CSV="${1:-}"
+ENGINE="${2:-}"
+shift 2 || true
+EXTRA_ARGS="$*"
+
+DEFAULT_DATASET="${BENCH_DATASET:-/user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv}"
+DEFAULT_OUTPUT_BASE="${BENCH_OUTPUT_BASE:-/user/hadoop/rest_job_outputs}"
+SPARK_SCRIPT="${BENCH_SPARK_SCRIPT:-$PROJECT_ROOT/Spark/amazon_reviews_top_words.py}"
+HADOOP_JAR="${BENCH_HADOOP_JAR:-$PROJECT_ROOT/HADOOP/target/distributed-nlp-analyzer-1.0-SNAPSHOT.jar}"
+HADOOP_MAIN_CLASS="${BENCH_HADOOP_MAIN_CLASS:-it.unipi.hadoop.nlp.ChainedJobDriver}"
 
 if [ -z "$OUT_CSV" ] || [ -z "$ENGINE" ]; then
-  echo "Usage: $0 <out_csv> <spark|hadoop> [extra spark/hadoop args]"
+  echo "Usage: $0 <out_csv> <spark|hadoop> [extra args]"
   exit 2
 fi
 
@@ -20,15 +35,34 @@ start_ts=$(timestamp)
 logfile=$(mktemp /tmp/bench_log_XXXXXX)
 app_id=""
 elapsed=""
+run_id=$(date -u +"%Y%m%d%H%M%S")
+output_dir="$DEFAULT_OUTPUT_BASE/bench_${ENGINE}_${run_id}"
+
+mkdir_cmd="/opt/hadoop/bin/hadoop fs -mkdir -p $(printf %q "$DEFAULT_OUTPUT_BASE")"
+eval "$mkdir_cmd" >/dev/null 2>&1 || true
 
 if [ "$ENGINE" = "spark" ]; then
-  # Build spark-submit command. Assumes Spark is available at /opt/spark
-  echo "Running Spark job: $EXTRA_ARGS"
-  /opt/spark/bin/spark-submit --master yarn $EXTRA_ARGS 2>&1 | tee "$logfile"
+  # Spark script and dataset are inferred from the project layout.
+  echo "Running Spark job with dataset: $DEFAULT_DATASET"
+  /opt/spark/bin/spark-submit --master yarn "$SPARK_SCRIPT" \
+    --input "$DEFAULT_DATASET" \
+    --output "$output_dir" \
+    $EXTRA_ARGS 2>&1 | tee "$logfile"
   app_id=$(grep -oE "application_[0-9_]+" "$logfile" | tail -n1 || true)
 elif [ "$ENGINE" = "hadoop" ]; then
-  echo "Running Hadoop job: $EXTRA_ARGS"
-  /opt/hadoop/bin/hadoop jar /home/hadoop/Interstellar_Project/HADOOP/target/distributed-nlp-analyzer-1.0-SNAPSHOT.jar it.unipi.hadoop.nlp.ChainedJobDriver $EXTRA_ARGS 2>&1 | tee "$logfile"
+  top_n="10"
+  reducers="2"
+  if [ -n "$EXTRA_ARGS" ]; then
+    # Expected format: "top_n reducers"; defaults apply if missing.
+    set -- $EXTRA_ARGS
+    top_n="${1:-10}"
+    reducers="${2:-2}"
+  fi
+  job1_dir="$DEFAULT_OUTPUT_BASE/step1_${run_id}"
+  echo "Running Hadoop job with dataset: $DEFAULT_DATASET"
+  /opt/hadoop/bin/hadoop jar "$HADOOP_JAR" "$HADOOP_MAIN_CLASS" \
+    -D mapreduce.job.reduces="$reducers" \
+    "$DEFAULT_DATASET" "$job1_dir" "$output_dir" "$top_n" 2>&1 | tee "$logfile"
   app_id=$(grep -oE "Submitted application application_[0-9_]+" "$logfile" | awk '{print $2}' || true)
 else
   echo "Unknown engine: $ENGINE"; exit 2

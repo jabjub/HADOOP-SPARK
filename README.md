@@ -132,11 +132,11 @@ chmod +x REST/bench/run_experiment.sh
 2) Run experiments and append results to a CSV:
 
 ```bash
-# Example: run a Spark configuration and record results
-REST/bench/run_experiment.sh results.csv spark "--class org.example --master yarn --deploy-mode client --conf spark.sql.shuffle.partitions=4 /path/to/your/spark_job.py --top-n 10 --ratings 1"
+# From REST/bench on the master node
+bash ./run_experiment.sh results.csv spark "--top-n 10 --ratings 1,5 --min-word-length 3"
 
-# Example: run Hadoop job
-REST/bench/run_experiment.sh results.csv hadoop "/user/hadoop/your_dataset /user/hadoop/out_dir 4 10"
+# Hadoop example: top_n reducers
+bash ./run_experiment.sh results.csv hadoop "10 4"
 ```
 
 3) Plot the results locally (requires `pandas`, `seaborn`, `matplotlib`):
