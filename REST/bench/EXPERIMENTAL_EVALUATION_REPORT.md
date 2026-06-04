@@ -58,10 +58,11 @@ When you provide outputs for the report, please upload (or place in the repo) th
 
 ## 4. Analysis procedure
 
-1. Use `REST/bench/summarize_results.py` to print numeric summaries from `results.csv` (mean, median, min, max, count per engine).
-2. Use `plot_results.py` to create a boxplot + stripplot of elapsed times (produces `perf_chart.png`).
-3. Align monitor CSV timestamps with `results.csv` runs (monitor CSV has `utc_ts` epoch seconds). For each run, extract the monitor samples that overlap the run window and compute peak/mean CPU and memory.
-4. Create time-series plots of CPU% and memory (MB) during the run; include them as figures.
+1. Use `REST/bench/compare_benchmarks.py` to run Hadoop and Spark with monitoring enabled and generate all comparison artifacts in one directory.
+2. Use `REST/bench/summarize_results.py` or the generated `time_summary.csv` to print numeric summaries from `results.csv` (mean, median, min, max, count per engine).
+3. Use the generated `resource_summary.csv` to report CPU and memory statistics.
+4. Use `plot_results.py` to create a boxplot + stripplot of elapsed times (produces `perf_chart.png`).
+5. Create time-series plots of CPU% and memory (MB) during the run; include them as figures if you need per-run traces beyond the summary.
 
 ## 5. Figures (placeholders)
 

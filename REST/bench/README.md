@@ -35,6 +35,21 @@ bash ./run_experiment.sh results.csv spark
 bash ./run_experiment.sh results.csv hadoop
 ```
 
+To run the full performance comparison workflow, including CPU and memory sampling:
+
+```bash
+python3 compare_benchmarks.py --runs 3 --output-dir comparison_out
+```
+
+This produces:
+
+- `comparison_out/results.csv` - execution time records
+- `comparison_out/monitor_<engine>_<run>.csv` - CPU and memory samples
+- `comparison_out/perf_chart.png` - execution time comparison chart
+- `comparison_out/time_summary.csv` - elapsed time summary
+- `comparison_out/resource_summary.csv` - CPU and memory summary
+- `comparison_out/comparison_summary.md` - generated report text
+
 To create a chart locally:
 
 ```bash
@@ -106,4 +121,11 @@ kill $MON_PID || true
 Notes:
 - `monitor.py` collects local-node metrics. For cluster executor-level CPU/memory you should use YARN/NodeManager monitoring or the cluster's metrics systems (Ganglia/Prometheus) and the ResourceManager REST API.
 - The monitor writes a CSV with per-second samples that can be joined with `results.csv` by wall-clock time for combined analysis.
+
+## Recommended evaluation flow
+
+1. Run `compare_benchmarks.py` with the number of repeats you want.
+2. Use `perf_chart.png` for execution-time presentation.
+3. Use `resource_summary.csv` and the monitor CSVs to report CPU and memory usage.
+4. If you need a written report, start from `comparison_summary.md`.
 
