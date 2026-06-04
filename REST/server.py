@@ -54,6 +54,7 @@ class JobRequest(BaseModel):
     single_file: bool = Field(False, description="Write Spark results as a single file")
     partition_by_rating: bool = Field(False, description="Partition Spark results by rating")
     use_explicit_schema: bool = Field(False, description="Use explicit Spark schema for TSV input")
+    filter_ratings: Optional[str] = Field(None, description="Comma-separated list of ratings (e.g., '1,5')")
 
     @validator("job_type")
     def valid_job_type(cls, value: str) -> str:
@@ -145,7 +146,7 @@ def save_job_state(state: Dict[str, Dict]) -> None:
 
 
 def generate_job_id(job_type: str) -> str:
-    timestamp = datetime.datetime.utcnow().strftime("%Y%m%d%H%M%S")
+    timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S")
     suffix = secrets.token_hex(3)
     return f"{job_type}_{timestamp}_{suffix}"
 
@@ -205,7 +206,7 @@ def build_hadoop_command(dataset: str, output_dir: str, reducers: int, top_n: in
     )
 
 
-def build_spark_command(dataset: str, output_dir: str, reducers: int, top_n: int, output_format: str, single_file: bool, partition_by_rating: bool, use_explicit_schema: bool) -> str:
+def build_spark_command(dataset: str, output_dir: str, reducers: int, top_n: int, output_format: str, single_file: bool, partition_by_rating: bool, use_explicit_schema: bool, filter_ratings: Optional[str]) -> str:
     quoted_script = shlex.quote(SPARK_SCRIPT_PATH)
     quoted_dataset = shlex.quote(dataset)
     quoted_output = shlex.quote(output_dir)
@@ -222,6 +223,8 @@ def build_spark_command(dataset: str, output_dir: str, reducers: int, top_n: int
         flags.append("--single-file")
     if partition_by_rating:
         flags.append("--partition-by-rating")
+    if filter_ratings:
+        flags.append(f"--ratings {shlex.quote(filter_ratings)}") 
 
     return f"/opt/spark/bin/spark-submit --master yarn --conf spark.sql.shuffle.partitions={reducers} {quoted_script} {' '.join(flags)}"
 
@@ -288,24 +291,40 @@ def parse_result_line(line: str, metadata: Dict[str, object]) -> Optional[Dict[s
     line = line.strip()
     if not line:
         return None
-    if line.lstrip().lower().startswith("star_rating"):
+    
+    if line.lstrip().lower().startswith("star_rating") or line.lstrip().lower().startswith("word"):
         return None
 
+    # Handle both CSV (comma) and standard TSV/text (tab)
     if "," in line and "\t" not in line:
         try:
             parts = next(csv.reader([line]))
         except Exception:
-            parts = line.split("\t")
+            parts = line.split(",") 
     else:
         parts = line.split("\t")
+        
     parts = [part.strip() for part in parts if part.strip()]
-    if len(parts) < 3:
+    if len(parts) < 2:
         return None
 
     try:
-        rating = int(parts[0])
-        word = parts[1]
-        count = int(parts[2])
+        # Scenario A: Output includes Star Rating (rating, word, count, rank)
+        if len(parts) >= 4 and parts[0].isdigit():
+            rating = int(parts[0])
+            word = parts[1]
+            count = int(parts[2])
+            
+        # Scenario B: Output is just word, count, rank (no star rating due to partitioning)
+        elif not parts[0].isdigit():
+            rating = 0  # Default or placeholder since it's missing
+            word = parts[0]
+            count = int(parts[1])
+            
+        # Fallback for unexpected formats
+        else:
+             return None
+             
     except ValueError:
         return None
 
@@ -343,6 +362,7 @@ def submit_job(request: JobRequest):
             request.single_file,
             request.partition_by_rating,
             request.use_explicit_schema,
+            request.filter_ratings,
         )
 
     

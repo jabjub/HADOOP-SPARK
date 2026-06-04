@@ -5,9 +5,9 @@ from typing import Any, Dict, Optional
 
 import requests
 
-# If the client runs on a different host than the master node, set REST_SERVER_URL
-# to the master node address, e.g. http://10.1.1.5:8000
-SERVER_URL = os.getenv("REST_SERVER_URL", "http://localhost:8000")
+
+
+SERVER_URL = os.getenv("REST_SERVER_URL", "http://10.1.1.5:8000")
 DEFAULT_DATASET_PATH = os.getenv(
     "REST_DEFAULT_DATASET",
     "/user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv",
@@ -89,9 +89,16 @@ def submit_analytics_job() -> None:
 
     partition_by_rating = False
     use_explicit_schema = False
+    filter_ratings = None  
+
     if job_type == "spark":
         partition_by_rating = input("Partition Spark output by star rating? (y/N): ").strip().lower() == "y"
         use_explicit_schema = input("Use explicit Spark TSV schema? (y/N): ").strip().lower() == "y"
+        
+        
+        filter_input = input("Enter star ratings to filter by (e.g., '1,5' or press Enter for all): ").strip()
+        if filter_input:
+            filter_ratings = filter_input
 
     payload: Dict[str, Any] = {
         "job_type": job_type,
@@ -102,6 +109,7 @@ def submit_analytics_job() -> None:
         "single_file": single_file,
         "partition_by_rating": partition_by_rating,
         "use_explicit_schema": use_explicit_schema,
+        "filter_ratings": filter_ratings, # <-- Added to the payload
     }
 
     try:
