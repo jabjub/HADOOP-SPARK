@@ -8,4 +8,5 @@ __pycache__/
 
 CloudProject.md
 REPORT.md
-REST/client.py
+
+REST/Cloud_Client/
