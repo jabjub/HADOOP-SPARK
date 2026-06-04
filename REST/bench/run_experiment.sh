@@ -21,7 +21,7 @@ EXTRA_ARGS="$*"
 DEFAULT_DATASET="${BENCH_DATASET:-/user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv}"
 DEFAULT_OUTPUT_BASE="${BENCH_OUTPUT_BASE:-/user/hadoop/rest_job_outputs}"
 SPARK_SCRIPT="${BENCH_SPARK_SCRIPT:-$PROJECT_ROOT/Spark/amazon_reviews_top_words.py}"
-HADOOP_JAR="${BENCH_HADOOP_JAR:-$PROJECT_ROOT/HADOOP/target/distributed-nlp-analyzer-1.0-SNAPSHOT.jar}"
+HADOOP_DIR="$PROJECT_ROOT/HADOOP"
 HADOOP_MAIN_CLASS="${BENCH_HADOOP_MAIN_CLASS:-it.unipi.hadoop.nlp.ChainedJobDriver}"
 
 if [ -z "$OUT_CSV" ] || [ -z "$ENGINE" ]; then
@@ -30,6 +30,32 @@ if [ -z "$OUT_CSV" ] || [ -z "$ENGINE" ]; then
 fi
 
 timestamp() { date -u +"%Y-%m-%dT%H:%M:%SZ"; }
+
+resolve_hadoop_jar() {
+  if [ -n "${BENCH_HADOOP_JAR:-}" ] && [ -f "$BENCH_HADOOP_JAR" ]; then
+    printf '%s\n' "$BENCH_HADOOP_JAR"
+    return 0
+  fi
+
+  jar_path=$(find "$HADOOP_DIR/target" -maxdepth 1 -type f -name '*.jar' | head -n 1 || true)
+  if [ -n "$jar_path" ] && [ -f "$jar_path" ]; then
+    printf '%s\n' "$jar_path"
+    return 0
+  fi
+
+  if command -v mvn >/dev/null 2>&1; then
+    echo "Hadoop jar not found; building with Maven in $HADOOP_DIR..."
+    (cd "$HADOOP_DIR" && mvn -q -DskipTests package)
+    jar_path=$(find "$HADOOP_DIR/target" -maxdepth 1 -type f -name '*.jar' | head -n 1 || true)
+    if [ -n "$jar_path" ] && [ -f "$jar_path" ]; then
+      printf '%s\n' "$jar_path"
+      return 0
+    fi
+  fi
+
+  echo "ERROR: Hadoop jar not found in $HADOOP_DIR/target and Maven build did not produce one."
+  exit 1
+}
 
 start_ts=$(timestamp)
 logfile=$(mktemp /tmp/bench_log_XXXXXX)
@@ -50,6 +76,7 @@ if [ "$ENGINE" = "spark" ]; then
     $EXTRA_ARGS 2>&1 | tee "$logfile"
   app_id=$(grep -oE "application_[0-9_]+" "$logfile" | tail -n1 || true)
 elif [ "$ENGINE" = "hadoop" ]; then
+  HADOOP_JAR=$(resolve_hadoop_jar)
   top_n="10"
   reducers="2"
   if [ -n "$EXTRA_ARGS" ]; then
