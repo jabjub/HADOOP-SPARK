@@ -60,3 +60,50 @@ Example:
 BENCH_SPARK_ARGS="--top-n 10 --ratings 1,5 --min-word-length 3 --use-explicit-schema" \
   bash ./run_experiment.sh results.csv spark
 ```
+
+## Resource monitoring (CPU / memory)
+
+A lightweight monitor is provided to sample system CPU/memory and optional process PIDs during a run.
+
+1) Install monitoring dependency:
+
+```bash
+python3 -m pip install -r requirements-bench.txt
+```
+
+2) Example — run the monitor alongside a Spark job (driver PID sampling):
+
+```bash
+# start monitor (no pids -> system-only)
+python3 monitor.py --output monitor_system.csv --interval 1 &
+MONITOR_PID=$!
+
+# run the job (example) and capture elapsed as usual
+bash ./run_experiment.sh results.csv spark
+
+# stop monitor when job finishes
+kill $MONITOR_PID || true
+```
+
+3) Example — monitor a specific PID (if you run spark-submit yourself and have the driver PID):
+
+```bash
+# start the job in background and capture its PID
+./spark-submit ... &
+SPARK_PID=$!
+
+# start monitoring that PID
+python3 monitor.py --pids $SPARK_PID --output monitor_with_pid.csv --interval 1 &
+MON_PID=$!
+
+# wait for spark job to finish
+wait $SPARK_PID
+
+# stop monitor
+kill $MON_PID || true
+```
+
+Notes:
+- `monitor.py` collects local-node metrics. For cluster executor-level CPU/memory you should use YARN/NodeManager monitoring or the cluster's metrics systems (Ganglia/Prometheus) and the ResourceManager REST API.
+- The monitor writes a CSV with per-second samples that can be joined with `results.csv` by wall-clock time for combined analysis.
+
