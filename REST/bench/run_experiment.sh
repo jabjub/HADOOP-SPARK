@@ -1,35 +1,61 @@
 #!/usr/bin/env bash
-# Simple experiment runner for Interstellar Project benchmarking.
+# Benchmark runner for the Interstellar Project.
 #
-# Spark usage:
-#   ./run_experiment.sh results.csv spark "--top-n 10 --ratings 1,5 --min-word-length 3"
+# Usage:
+#   bash ./run_experiment.sh results.csv spark
+#   bash ./run_experiment.sh results.csv hadoop
 #
-# Hadoop usage:
-#   ./run_experiment.sh results.csv hadoop "10 2"
-#   (top_n reducers)
+# Optional overrides:
+#   BENCH_DATASET=/user/hadoop/... \
+#   BENCH_OUTPUT_BASE=/user/hadoop/rest_job_outputs \
+#   BENCH_SPARK_SCRIPT=/path/to/amazon_reviews_top_words.py \
+#   BENCH_HADOOP_JAR=/path/to/distributed-nlp-analyzer.jar \
+#   BENCH_HADOOP_TOP_N=10 \
+#   BENCH_HADOOP_REDUCERS=4 \
+#   BENCH_SPARK_ARGS="--top-n 10 --ratings all --min-word-length 3 --use-explicit-schema" \
+#   bash ./run_experiment.sh results.csv spark
 
-set -eu
+set -u -o pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 PROJECT_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
 
 OUT_CSV="${1:-}"
 ENGINE="${2:-}"
-shift 2 || true
-EXTRA_ARGS="$*"
+shift 2 >/dev/null 2>&1 || true
+EXTRA_ARGS=("$@")
 
 DEFAULT_DATASET="${BENCH_DATASET:-/user/hadoop/amazon_reviews/amazon_reviews_us_Automotive_v1_00.tsv}"
 DEFAULT_OUTPUT_BASE="${BENCH_OUTPUT_BASE:-/user/hadoop/rest_job_outputs}"
 SPARK_SCRIPT="${BENCH_SPARK_SCRIPT:-$PROJECT_ROOT/Spark/amazon_reviews_top_words.py}"
 HADOOP_DIR="$PROJECT_ROOT/HADOOP"
 HADOOP_MAIN_CLASS="${BENCH_HADOOP_MAIN_CLASS:-it.unipi.hadoop.nlp.ChainedJobDriver}"
+HADOOP_TOP_N="${BENCH_HADOOP_TOP_N:-10}"
+HADOOP_REDUCERS="${BENCH_HADOOP_REDUCERS:-2}"
+SPARK_DEFAULT_ARGS="${BENCH_SPARK_ARGS:---top-n 10 --ratings all --min-word-length 3 --use-explicit-schema}"
 
 if [ -z "$OUT_CSV" ] || [ -z "$ENGINE" ]; then
-  echo "Usage: $0 <out_csv> <spark|hadoop> [extra args]"
+  echo "Usage: $0 <out_csv> <spark|hadoop> [extra args]" >&2
   exit 2
 fi
 
-timestamp() { date -u +"%Y-%m-%dT%H:%M:%SZ"; }
+if [ ! -d "$PROJECT_ROOT/Spark" ] || [ ! -d "$PROJECT_ROOT/HADOOP" ]; then
+  echo "ERROR: expected project root at $PROJECT_ROOT" >&2
+  exit 1
+fi
+
+timestamp() {
+  date -u +"%Y-%m-%dT%H:%M:%SZ"
+}
+
+ensure_hdfs_dir() {
+  local path="$1"
+  if command -v hdfs >/dev/null 2>&1; then
+    hdfs dfs -mkdir -p "$path" >/dev/null 2>&1 || true
+  elif [ -x /opt/hadoop/bin/hadoop ]; then
+    /opt/hadoop/bin/hadoop fs -mkdir -p "$path" >/dev/null 2>&1 || true
+  fi
+}
 
 resolve_hadoop_jar() {
   if [ -n "${BENCH_HADOOP_JAR:-}" ] && [ -f "$BENCH_HADOOP_JAR" ]; then
@@ -37,87 +63,150 @@ resolve_hadoop_jar() {
     return 0
   fi
 
-  jar_path=$(find "$HADOOP_DIR/target" -maxdepth 1 -type f -name '*.jar' | head -n 1 || true)
+  local jar_path=""
+  if [ -d "$HADOOP_DIR/target" ]; then
+    jar_path=$(find "$HADOOP_DIR/target" -maxdepth 1 -type f -name '*.jar' 2>/dev/null | head -n 1 || true)
+  fi
   if [ -n "$jar_path" ] && [ -f "$jar_path" ]; then
     printf '%s\n' "$jar_path"
     return 0
   fi
 
   if command -v mvn >/dev/null 2>&1; then
-    echo "Hadoop jar not found; building with Maven in $HADOOP_DIR..."
-    (cd "$HADOOP_DIR" && mvn -q -DskipTests package)
-    jar_path=$(find "$HADOOP_DIR/target" -maxdepth 1 -type f -name '*.jar' | head -n 1 || true)
+    echo "Hadoop jar not found; building in $HADOOP_DIR..." >&2
+    (cd "$HADOOP_DIR" && mvn -q -DskipTests package) >&2
+    jar_path=""
+    if [ -d "$HADOOP_DIR/target" ]; then
+      jar_path=$(find "$HADOOP_DIR/target" -maxdepth 1 -type f -name '*.jar' 2>/dev/null | head -n 1 || true)
+    fi
     if [ -n "$jar_path" ] && [ -f "$jar_path" ]; then
       printf '%s\n' "$jar_path"
       return 0
     fi
   fi
 
-  echo "ERROR: Hadoop jar not found in $HADOOP_DIR/target and Maven build did not produce one."
+  echo "ERROR: Hadoop jar not found and Maven build did not produce one." >&2
   exit 1
 }
 
+record_result() {
+  local engine="$1"
+  local job_status="$2"
+  local app_id="$3"
+  local start_ts="$4"
+  local end_ts="$5"
+  local elapsed="$6"
+  local output_dir="$7"
+  local log_path="$8"
+  local command_line="$9"
+
+  if [ ! -f "$OUT_CSV" ]; then
+    echo "engine,status,app_id,start_ts,end_ts,elapsed_s,output_path,log_path,command" > "$OUT_CSV"
+  fi
+
+  printf '%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+    "$engine" "$job_status" "$app_id" "$start_ts" "$end_ts" "$elapsed" "$output_dir" "$log_path" "$command_line" >> "$OUT_CSV"
+}
+
 start_ts=$(timestamp)
+run_id=$(date -u +"%Y%m%d%H%M%S")
 logfile=$(mktemp /tmp/bench_log_XXXXXX)
 app_id=""
 elapsed=""
-run_id=$(date -u +"%Y%m%d%H%M%S")
+job_status="failed"
 output_dir="$DEFAULT_OUTPUT_BASE/bench_${ENGINE}_${run_id}"
+command_line=""
 
-mkdir_cmd="/opt/hadoop/bin/hadoop fs -mkdir -p $(printf %q "$DEFAULT_OUTPUT_BASE")"
-eval "$mkdir_cmd" >/dev/null 2>&1 || true
+ensure_hdfs_dir "$DEFAULT_OUTPUT_BASE"
 
 if [ "$ENGINE" = "spark" ]; then
-  # Spark script and dataset are inferred from the project layout.
-  echo "Running Spark job with dataset: $DEFAULT_DATASET"
-  /opt/spark/bin/spark-submit --master yarn "$SPARK_SCRIPT" \
-    --input "$DEFAULT_DATASET" \
-    --output "$output_dir" \
-    $EXTRA_ARGS 2>&1 | tee "$logfile"
-  app_id=$(grep -oE "application_[0-9_]+" "$logfile" | tail -n1 || true)
-elif [ "$ENGINE" = "hadoop" ]; then
-  HADOOP_JAR=$(resolve_hadoop_jar)
-  top_n="10"
-  reducers="2"
-  if [ -n "$EXTRA_ARGS" ]; then
-    # Expected format: "top_n reducers"; defaults apply if missing.
-    set -- $EXTRA_ARGS
-    top_n="${1:-10}"
-    reducers="${2:-2}"
+  # Shell words from BENCH_SPARK_ARGS or CLI args. Keep the wrapper simple and deterministic.
+  spark_args=()
+  if [ -n "${BENCH_SPARK_ARGS:-}" ]; then
+    # shellcheck disable=SC2206
+    spark_args=(${BENCH_SPARK_ARGS})
+  elif [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
+    spark_args=("${EXTRA_ARGS[@]}")
+  else
+    # shellcheck disable=SC2206
+    spark_args=(${SPARK_DEFAULT_ARGS})
   fi
+
+  echo "Running Spark job with dataset: $DEFAULT_DATASET"
+  command_line="/opt/spark/bin/spark-submit --master yarn $SPARK_SCRIPT --input $DEFAULT_DATASET --output $output_dir ${spark_args[*]}"
+  if [ -x /opt/spark/bin/spark-submit ]; then
+    set +e
+    /opt/spark/bin/spark-submit --master yarn "$SPARK_SCRIPT" \
+      --input "$DEFAULT_DATASET" \
+      --output "$output_dir" \
+      "${spark_args[@]}" 2>&1 | tee "$logfile"
+    exit_code=${PIPESTATUS[0]}
+    set -e
+  else
+    echo "ERROR: /opt/spark/bin/spark-submit not found" | tee "$logfile"
+    exit_code=1
+  fi
+  if [ "$exit_code" -eq 0 ]; then
+    app_id=$(grep -oE 'application_[0-9_]+' "$logfile" | tail -n1 || true)
+    job_status="success"
+  fi
+elif [ "$ENGINE" = "hadoop" ]; then
+  hadoop_jar=$(resolve_hadoop_jar)
+  top_n="$HADOOP_TOP_N"
+  reducers="$HADOOP_REDUCERS"
+  if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
+    top_n="${EXTRA_ARGS[0]:-$HADOOP_TOP_N}"
+  fi
+  if [ "${#EXTRA_ARGS[@]}" -gt 1 ]; then
+    reducers="${EXTRA_ARGS[1]:-$HADOOP_REDUCERS}"
+  fi
+
   job1_dir="$DEFAULT_OUTPUT_BASE/step1_${run_id}"
   echo "Running Hadoop job with dataset: $DEFAULT_DATASET"
-  /opt/hadoop/bin/hadoop jar "$HADOOP_JAR" "$HADOOP_MAIN_CLASS" \
-    -D mapreduce.job.reduces="$reducers" \
-    "$DEFAULT_DATASET" "$job1_dir" "$output_dir" "$top_n" 2>&1 | tee "$logfile"
-  app_id=$(grep -oE "Submitted application application_[0-9_]+" "$logfile" | awk '{print $2}' || true)
+  command_line="/opt/hadoop/bin/hadoop jar $hadoop_jar $HADOOP_MAIN_CLASS -D mapreduce.job.reduces=$reducers $DEFAULT_DATASET $job1_dir $output_dir $top_n"
+  if [ -x /opt/hadoop/bin/hadoop ]; then
+    set +e
+    /opt/hadoop/bin/hadoop jar "$hadoop_jar" "$HADOOP_MAIN_CLASS" \
+      -D mapreduce.job.reduces="$reducers" \
+      "$DEFAULT_DATASET" "$job1_dir" "$output_dir" "$top_n" 2>&1 | tee "$logfile"
+    exit_code=${PIPESTATUS[0]}
+    set -e
+  else
+    echo "ERROR: /opt/hadoop/bin/hadoop not found" | tee "$logfile"
+    exit_code=1
+  fi
+  if [ "$exit_code" -eq 0 ]; then
+    app_id=$(grep -oE 'application_[0-9_]+' "$logfile" | tail -n1 || true)
+    job_status="success"
+  fi
 else
-  echo "Unknown engine: $ENGINE"; exit 2
+  echo "ERROR: unknown engine '$ENGINE'" >&2
+  exit 2
 fi
 
 end_ts=$(timestamp)
-
-# If we found a YARN app id, poll YARN for final status and elapsed time
-if [ -n "$app_id" ]; then
+if [ -n "$app_id" ] && [ "$job_status" = "success" ]; then
   echo "Detected YARN app id: $app_id"
-  while true; do
-    state=$(/opt/hadoop/bin/yarn application -status "$app_id" 2>/dev/null | grep "State" | awk -F: '{print $2}' | tr -d ' ' || true)
-    if [ "$state" = "FINISHED" ] || [ "$state" = "KILLED" ] || [ "$state" = "FAILED" ]; then
-      break
+  if command -v yarn >/dev/null 2>&1; then
+    while true; do
+      state=$(yarn application -status "$app_id" 2>/dev/null | awk -F: '/State/ {gsub(/^[[:space:]]+/, "", $2); print $2; exit}' || true)
+      if [ "$state" = "FINISHED" ] || [ "$state" = "KILLED" ] || [ "$state" = "FAILED" ]; then
+        break
+      fi
+      sleep 2
+    done
+    finish_ts=$(yarn application -status "$app_id" 2>/dev/null | awk -F: '/Finish-Time/ {gsub(/^[[:space:]]+/, "", $2); print $2; exit}' || true)
+    start_ts_ms=$(yarn application -status "$app_id" 2>/dev/null | awk -F: '/Start-Time/ {gsub(/^[[:space:]]+/, "", $2); print $2; exit}' || true)
+    if [ -n "$finish_ts" ] && [ -n "$start_ts_ms" ] && [ "$finish_ts" -ge 0 ] 2>/dev/null; then
+      elapsed=$((finish_ts/1000 - start_ts_ms/1000))
     fi
-    sleep 2
-  done
-  finish_ts=$(/opt/hadoop/bin/yarn application -status "$app_id" 2>/dev/null | grep "Finish-Time" | awk -F: '{print $2}' | tr -d ' ' || true)
-  start_ts_ms=$(/opt/hadoop/bin/yarn application -status "$app_id" 2>/dev/null | grep "Start-Time" | awk -F: '{print $2}' | tr -d ' ' || true)
-  if [ -n "$finish_ts" ] && [ -n "$start_ts_ms" ]; then
-    elapsed=$((finish_ts/1000 - start_ts_ms/1000))
   fi
 fi
 
-# Save a CSV line: engine,app_id,start_ts,end_ts,elapsed,logfile
-if [ ! -f "$OUT_CSV" ]; then
-  echo "engine,app_id,start_ts,end_ts,elapsed,log_path" > "$OUT_CSV"
-fi
-printf "%s,%s,%s,%s,%s,%s\n" "$ENGINE" "$app_id" "$start_ts" "$end_ts" "$elapsed" "$logfile" >> "$OUT_CSV"
+record_result "$ENGINE" "$job_status" "$app_id" "$start_ts" "$end_ts" "$elapsed" "$output_dir" "$logfile" "$command_line"
 
-echo "Recorded run to $OUT_CSV (log: $logfile)"
+echo "Recorded run to $OUT_CSV (status: $job_status, log: $logfile)"
+
+if [ "$job_status" != "success" ]; then
+  exit 1
+fi

@@ -1,32 +1,79 @@
 #!/usr/bin/env python3
-"""
-Simple plotting utility for benchmark results.
+"""Plot benchmark results from `REST/bench/run_experiment.sh`.
+
 Usage:
   python3 plot_results.py results.csv perf_chart.png
 
-Requires: pandas, seaborn, matplotlib
+The script keeps only successful runs, summarizes the data, and draws a boxplot
+with individual run points so repeated experiments are easy to compare.
 """
+from __future__ import annotations
+
 import sys
+from pathlib import Path
+
+import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
-import matplotlib.pyplot as plt
 
-if len(sys.argv) < 3:
-    print("Usage: plot_results.py <results.csv> <out.png>")
-    sys.exit(2)
 
-infile = sys.argv[1]
-outfile = sys.argv[2]
+def main() -> int:
+    if len(sys.argv) < 3:
+        print("Usage: plot_results.py <results.csv> <out.png>")
+        return 2
 
-df = pd.read_csv(infile)
-# Ensure elapsed is numeric
-df['elapsed'] = pd.to_numeric(df.get('elapsed'), errors='coerce')
+    infile = Path(sys.argv[1])
+    outfile = Path(sys.argv[2])
 
-sns.set(style='whitegrid')
-plt.figure(figsize=(10,6))
-ax = sns.barplot(data=df, x='engine', y='elapsed')
-ax.set_ylabel('Elapsed (s)')
-ax.set_title('Benchmark: Wall-clock time by engine/config')
-plt.tight_layout()
-plt.savefig(outfile, dpi=150)
-print(f'Wrote {outfile}')
+    if not infile.exists():
+        print(f"ERROR: input file not found: {infile}")
+        return 1
+
+    df = pd.read_csv(infile)
+    if df.empty:
+        print("ERROR: results file is empty")
+        return 1
+
+    if "status" in df.columns:
+        df = df[df["status"].astype(str).str.lower().eq("success")]
+
+    if df.empty:
+        print("ERROR: no successful benchmark runs found in results file")
+        return 1
+
+    elapsed_series = df["elapsed_s"] if "elapsed_s" in df.columns else df.get("elapsed")
+    df["elapsed_s"] = pd.to_numeric(elapsed_series, errors="coerce")
+    df = df.dropna(subset=["elapsed_s"])
+
+    if df.empty:
+        print("ERROR: no numeric elapsed times found")
+        return 1
+
+    if "config" not in df.columns:
+        df["config"] = df["engine"].astype(str)
+
+    summary = (
+        df.groupby(["engine", "config"], as_index=False)["elapsed_s"]
+        .agg(["count", "mean", "median", "min", "max"])
+        .reset_index()
+    )
+    summary.columns = ["engine", "config", "count", "mean", "median", "min", "max"]
+
+    print("Benchmark summary:")
+    print(summary.to_string(index=False))
+
+    sns.set_theme(style="whitegrid")
+    plt.figure(figsize=(10, 6))
+    ax = sns.boxplot(data=df, x="engine", y="elapsed_s", color="#b9d6f2")
+    sns.stripplot(data=df, x="engine", y="elapsed_s", color="#1f4e79", size=6, jitter=0.12, ax=ax)
+    ax.set_xlabel("Engine")
+    ax.set_ylabel("Elapsed time (s)")
+    ax.set_title("Hadoop vs Spark benchmark runs")
+    plt.tight_layout()
+    plt.savefig(outfile, dpi=160)
+    print(f"Wrote {outfile}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

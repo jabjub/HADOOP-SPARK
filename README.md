@@ -121,7 +121,7 @@ hdfs dfs -cat /user/hadoop/amazon_reviews/top_words_out/part-* | head -n 20
 
 ## Benchmarking and Performance Charts
 
-There is a small benchmarking helper under `REST/bench/` to automate runs and plot results.
+There is a small benchmarking helper under `REST/bench/` to automate runs and plot results. The folder now has its own [README](REST/bench/README.md) with the exact commands.
 
 1) Copy `REST/bench/run_experiment.sh` to the master node and make it executable:
 
@@ -129,23 +129,9 @@ There is a small benchmarking helper under `REST/bench/` to automate runs and pl
 chmod +x REST/bench/run_experiment.sh
 ```
 
-2) Run experiments and append results to a CSV:
+If you already copied an older version to the VM, update it first with `git pull` or copy the current file again. The wrapper now auto-detects the Hadoop jar, records success/failure, and builds the jar if needed.
 
-```bash
-# From REST/bench on the master node
-bash ./run_experiment.sh results.csv spark "--top-n 10 --ratings 1,5 --min-word-length 3"
-
-# Hadoop example: top_n reducers
-bash ./run_experiment.sh results.csv hadoop "10 4"
-```
-
-3) Plot the results locally (requires `pandas`, `seaborn`, `matplotlib`):
-
-```bash
-python3 REST/bench/plot_results.py results.csv perf_chart.png
-```
-
-Include `perf_chart.png` in your report to compare wall-clock times across runs.
+2) Follow the exact run/plot commands in [REST/bench/README.md](REST/bench/README.md).
 
 ## Notes
 

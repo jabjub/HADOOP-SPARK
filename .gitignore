@@ -8,4 +8,6 @@ __pycache__/
 
 CloudProject.md
 REPORT.md
+REST/bench/results.csv
+REST/bench/*.png
 
