@@ -119,6 +119,34 @@ hdfs dfs -ls /user/hadoop/amazon_reviews/top_words_out
 hdfs dfs -cat /user/hadoop/amazon_reviews/top_words_out/part-* | head -n 20
 ```
 
+## Benchmarking and Performance Charts
+
+There is a small benchmarking helper under `REST/bench/` to automate runs and plot results.
+
+1) Copy `REST/bench/run_experiment.sh` to the master node and make it executable:
+
+```bash
+chmod +x REST/bench/run_experiment.sh
+```
+
+2) Run experiments and append results to a CSV:
+
+```bash
+# Example: run a Spark configuration and record results
+REST/bench/run_experiment.sh results.csv spark "--class org.example --master yarn --deploy-mode client --conf spark.sql.shuffle.partitions=4 /path/to/your/spark_job.py --top-n 10 --ratings 1"
+
+# Example: run Hadoop job
+REST/bench/run_experiment.sh results.csv hadoop "/user/hadoop/your_dataset /user/hadoop/out_dir 4 10"
+```
+
+3) Plot the results locally (requires `pandas`, `seaborn`, `matplotlib`):
+
+```bash
+python3 REST/bench/plot_results.py results.csv perf_chart.png
+```
+
+Include `perf_chart.png` in your report to compare wall-clock times across runs.
+
 ## Notes
 
 - The Spark job is written in a course-style read -> transform -> aggregate flow.
