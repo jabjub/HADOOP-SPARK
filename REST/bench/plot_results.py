@@ -9,12 +9,46 @@ with individual run points so repeated experiments are easy to compare.
 """
 from __future__ import annotations
 
+import csv
 import sys
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
+
+
+def _load_results(path: Path) -> pd.DataFrame:
+    try:
+        return pd.read_csv(path)
+    except Exception:
+        pass
+
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.reader(handle)
+        rows = list(reader)
+
+    if not rows:
+        return pd.DataFrame()
+
+    headers = rows[0]
+    normalized_rows = []
+    expected = len(headers)
+
+    for row in rows[1:]:
+        if not row:
+            continue
+
+        if len(row) > expected:
+            fixed = row[: expected - 1]
+            fixed.append(",".join(row[expected - 1 :]))
+            row = fixed
+        elif len(row) < expected:
+            row = row + [""] * (expected - len(row))
+
+        normalized_rows.append(dict(zip(headers, row)))
+
+    return pd.DataFrame(normalized_rows)
 
 
 def main() -> int:
@@ -29,7 +63,11 @@ def main() -> int:
         print(f"ERROR: input file not found: {infile}")
         return 1
 
-    df = pd.read_csv(infile)
+    try:
+        df = _load_results(infile)
+    except pd.errors.ParserError:
+        print("ERROR: could not parse results file. Re-run benchmarks with the updated run_experiment.sh.")
+        return 1
     if df.empty:
         print("ERROR: results file is empty")
         return 1

@@ -101,11 +101,22 @@ record_result() {
   local command_line="$9"
 
   if [ ! -f "$OUT_CSV" ]; then
-    echo "engine,status,app_id,start_ts,end_ts,elapsed_s,output_path,log_path,command" > "$OUT_CSV"
+    printf '%s\n' 'engine,status,app_id,start_ts,end_ts,elapsed_s,output_path,log_path,command' > "$OUT_CSV"
   fi
 
-  printf '%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
-    "$engine" "$job_status" "$app_id" "$start_ts" "$end_ts" "$elapsed" "$output_dir" "$log_path" "$command_line" >> "$OUT_CSV"
+  python3 - "$OUT_CSV" "$engine" "$job_status" "$app_id" "$start_ts" "$end_ts" "$elapsed" "$output_dir" "$log_path" "$command_line" <<'PY'
+import csv
+import os
+import sys
+
+out_csv, engine, job_status, app_id, start_ts, end_ts, elapsed, output_dir, log_path, command_line = sys.argv[1:]
+write_header = not os.path.exists(out_csv) or os.path.getsize(out_csv) == 0
+with open(out_csv, 'a', newline='', encoding='utf-8') as handle:
+    writer = csv.writer(handle)
+    if write_header:
+        writer.writerow(['engine', 'status', 'app_id', 'start_ts', 'end_ts', 'elapsed_s', 'output_path', 'log_path', 'command'])
+    writer.writerow([engine, job_status, app_id, start_ts, end_ts, elapsed, output_dir, log_path, command_line])
+PY
 }
 
 start_ts=$(timestamp)
