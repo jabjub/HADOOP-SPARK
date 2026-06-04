@@ -91,11 +91,15 @@ def main() -> int:
         df["config"] = df["engine"].astype(str)
 
     summary = (
-        df.groupby(["engine", "config"], as_index=False)["elapsed_s"]
-        .agg(["count", "mean", "median", "min", "max"])
-        .reset_index()
+        df.groupby(["engine", "config"], as_index=False)
+        .agg(
+            count=("elapsed_s", "count"),
+            mean=("elapsed_s", "mean"),
+            median=("elapsed_s", "median"),
+            min=("elapsed_s", "min"),
+            max=("elapsed_s", "max"),
+        )
     )
-    summary.columns = ["engine", "config", "count", "mean", "median", "min", "max"]
 
     print("Benchmark summary:")
     print(summary.to_string(index=False))
