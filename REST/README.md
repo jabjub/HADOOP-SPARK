@@ -1,78 +1,63 @@
-# Interstellar Project REST Service
+# REST Service
 
-This folder contains the REST service for the Interstellar Project.
-It provides a fully decoupled, distributed architecture to submit Hadoop and Spark jobs, check job status, and retrieve results over HTTP.
+This folder contains the REST-based interface for submitting and monitoring the Hadoop/Spark analytics jobs.
 
-## Architecture Overview
-This project uses a "Thin Client" architecture:
-1. **The Server (`server.py`)** runs natively on the Master Node of the Hadoop cluster. It acts as the gateway to YARN and HDFS.
-2. **The Client (`client.py`)** runs on your local computer (Windows/Mac). It never touches Hadoop directly; it only communicates with the server via REST HTTP requests.
+## Clean layout
 
-## What is included
-- `server.py` — FastAPI REST service (Runs on Master Node)
-- `client.py` — Terminal client for submitting jobs and checking results (Runs Locally)
-- `Dockerfile` — Container image definition for the service (Optional/Legacy)
-- `requirements.txt` — Python dependencies
-- `.env.example` — Environment variable template
+- `server.py` - FastAPI REST server that orchestrates job submission and result retrieval.
+- `client.py` - Canonical terminal client for interactive job submission.
+- `Cloud_Client/client.py` - Compatibility wrapper for the legacy client path.
+- `Dockerfile` / `docker-compose.yml` - Containerized REST server.
+- `bench/` - Benchmark runner, plotting, resource monitoring, and report template.
+- `requirements.txt` - REST server/client dependencies.
+- `.env.example` - Environment variable template for local or containerized runs.
 
----
+## Run the server
 
-## Part 1: Start the REST Server (On the Master Node)
+Local development:
 
-The server must be running on the Master Node before any client can connect to it. 
+```bash
+cd REST
+pip3 install -r requirements.txt
+python3 -m uvicorn server:app --host 0.0.0.0 --port 8000
+```
 
-1. **SSH into your Master Node** (e.g., `10.1.1.5`).
-2. Navigate to the project directory:
-   ```bash
-   cd /home/hadoop/Interstellar_Project/REST
-3. Install the required Python dependencies:
-  
-  pip3 install fastapi uvicorn pydantic requests
-4. Start the server in the background:
-Run this command so the server stays alive even after you close your SSH connection:
+Docker:
 
-nohup python3 -m uvicorn server:app --host 0.0.0.0 --port 8000 > rest_api.log 2>&1 &
+```bash
+cd REST
+cp .env.example .env
+docker compose up --build
+```
 
-5. Verify it is running: 
+## Run the client
 
-curl http://localhost:8000/api/health
+```bash
+cd REST
+python3 client.py
+```
 
-(You should receive {"status":"ok", ...})
+The legacy path still works:
 
-Part 2: Run the Client (On your Local Machine)
+```bash
+cd REST/Cloud_Client
+python3 client.py
+```
 
-Do not run the client inside the VM. To demonstrate a true cloud architecture, run the client from your personal desktop.
+## What the client can do
 
-1    Create a folder named Cloud_Client on your local computer's Desktop.
+- Start Hadoop or Spark jobs.
+- Select execution parameters such as reducers, Top-N, output format, and Spark options.
+- Retrieve results and execution statistics returned by the REST server.
 
-2    Move or copy the client.py file into this Cloud_Client folder.
+## Core endpoints
 
-3    Open client.py in a text editor and ensure the SERVER_URL points to your Master Node's IP address (e.g., http://10.1.1.5:8000).
+- `POST /api/jobs` - submit a job
+- `GET /api/jobs/{job_id}` - check job status and timing metadata
+- `GET /api/jobs/{job_id}/results` - retrieve result preview and execution statistics
+- `GET /api/health` - health check
 
-4    Open your computer's Terminal (Mac) or Command Prompt/PowerShell (Windows) and install the requests library:
-    Bash
+## Notes
 
-    pip install requests
-
-5    Run the interactive client:
-    Navigate to your desktop folder and launch the program:
-    Bash
-
-    cd Desktop/Cloud_Client
-    python client.py
-
-    (Note: Use python3 client.py on Mac/Linux).
-
-You can now submit Spark and Hadoop jobs, filter by star ratings, and view Top 10 results directly from your local machine!
-
-Key REST Endpoints
-
-If you wish to bypass client.py and integrate this API with a Web App, Mobile App, or curl, use the following endpoints:
-
-    POST /api/jobs — Submit a new job
-
-    GET /api/jobs/{job_id} — Check job status and timing metadata
-
-    GET /api/jobs/{job_id}/results — Retrieve the job result preview
-
-    GET /api/health — Health check
+- For execution-time benchmarking, use the scripts under `bench/`.
+- For CPU and memory evaluation, use `bench/monitor.py` during a run and join its CSV output with `results.csv`.
